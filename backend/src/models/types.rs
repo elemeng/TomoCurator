@@ -15,7 +15,7 @@ pub struct Frame {
     pub mrc_path: String,
     pub selected: bool,
     /// Source MRC file modification time (epoch seconds). Used by the frontend
-    /// to validate whether a cached PNG is still fresh for this source file.
+    /// to validate whether a cached preview is still fresh for this source file.
     pub mrc_mtime: u64,
     /// DateTime from the mdoc entry (HH:MM:SS DD-Mon-YY format).
     /// Used by the frontend for time-based sorting of frames.

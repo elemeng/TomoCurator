@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Cached PNG entry: raw bytes, disk mtime, and last-access timestamp for LRU.
+/// Cached preview entry: encoded bytes (WebP/PNG), disk mtime, and last-access timestamp for LRU.
 pub struct PngCacheEntry {
     pub data: Vec<u8>,
     pub mtime: Option<u64>,
     pub last_accessed: u64,
 }
 
-/// LRU cache for PNG data with size-based eviction.
+/// LRU cache for preview data (WebP/PNG) with size-based eviction.
 ///
 /// Uses a HashMap for O(1) lookups.  Eviction scans entries for the oldest
 /// `last_accessed` timestamp — this is O(n) but only runs when the cache is
@@ -29,12 +29,13 @@ impl PngCache {
         }
     }
 
-    fn key(&self, ts_id: &str, frame_id: i32, bin: i32) -> u64 {
+    fn key(&self, ts_id: &str, frame_id: i32, bin: i32, format: &str) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         ts_id.hash(&mut hasher);
         frame_id.hash(&mut hasher);
         bin.hash(&mut hasher);
+        format.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -50,8 +51,9 @@ impl PngCache {
         ts_id: &str,
         frame_id: i32,
         bin: i32,
+        format: &str,
     ) -> Option<&PngCacheEntry> {
-        let key = self.key(ts_id, frame_id, bin);
+        let key = self.key(ts_id, frame_id, bin, format);
         let entry = self.cache.get_mut(&key)?;
         entry.last_accessed = Self::now();
         Some(&*entry)
@@ -62,10 +64,11 @@ impl PngCache {
         ts_id: &str,
         frame_id: i32,
         bin: i32,
+        format: &str,
         data: Vec<u8>,
         mtime: Option<u64>,
     ) {
-        let key = self.key(ts_id, frame_id, bin);
+        let key = self.key(ts_id, frame_id, bin, format);
         let size = data.len();
 
         // Remove if exists

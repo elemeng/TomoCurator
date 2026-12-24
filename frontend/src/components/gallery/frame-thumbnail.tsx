@@ -32,6 +32,7 @@ export function FrameThumbnail({
   const containerRef = useRef<HTMLDivElement>(null);
   const [imgUrl, setImgUrl] = useState<string | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // IntersectionObserver for lazy loading (skip for deleted frames)
   useEffect(() => {
@@ -97,7 +98,10 @@ export function FrameThumbnail({
           );
         }
       } catch (e) {
-        console.error(`Failed to load PNG for ${tsId}/${frame.zIndex}:`, e);
+        if (cancelled) return;
+        const message = e instanceof Error ? e.message : "Failed to load preview";
+        console.error(`Failed to load preview for ${tsId}/${frame.zIndex}:`, e);
+        setLoadError(message);
       }
     })();
 
@@ -135,11 +139,22 @@ export function FrameThumbnail({
       >
         {isVisible
           ? (
-            <img
-              src={imgUrl || placeholderSvg}
-              alt={`${frame.angle.toFixed(1)}°`}
-              className="h-full w-full object-contain"
-            />
+            loadError
+              ? (
+                <div
+                  className="flex h-full w-full items-center justify-center overflow-hidden bg-destructive/10 p-1 text-center text-[10px] leading-tight text-destructive"
+                  title={loadError}
+                >
+                  {loadError}
+                </div>
+              )
+              : (
+                <img
+                  src={imgUrl || placeholderSvg}
+                  alt={`${frame.angle.toFixed(1)}°`}
+                  className="h-full w-full object-contain"
+                />
+              )
           )
           : (
             <div className="flex h-full w-full items-center justify-center bg-muted">

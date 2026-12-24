@@ -250,7 +250,7 @@ export function Gallery() {
         });
       });
       toast.success(
-        `Cache complete: ${result.success}/${result.total} PNGs cached` +
+        `Cache complete: ${result.success}/${result.total} previews cached` +
           (result.failed ? ` (${result.failed} failed)` : ""),
       );
     } catch (e) {
@@ -265,7 +265,7 @@ export function Gallery() {
 
   const handleClearCache = useCallback(async () => {
     await clearCache();
-    toast.success("All cached PNGs deleted");
+    toast.success("All cached previews deleted");
   }, []);
 
   const getSelectedCount = useCallback(
@@ -474,7 +474,7 @@ export function Gallery() {
         {/* Cache progress */}
         {isCaching && cacheProgress.total > 0 && (
           <div className="mb-4 rounded-lg border bg-muted p-4">
-            <p className="text-sm font-medium">Caching PNGs...</p>
+            <p className="text-sm font-medium">Caching previews...</p>
             <p className="text-xs text-muted-foreground">
               {cacheProgress.cached} / {cacheProgress.total} cached
               {cacheProgress.currentTs && ` - ${cacheProgress.currentTs}`}

@@ -46,3 +46,33 @@
 - This runs `cargo build --release` and `deno task build`, then packages everything
 - The tarball is fully self-contained — no Rust or Deno needed on the target machine
 <!-- END:nextjs-agent-rules -->
+
+---
+
+# Backend Toolchain: Rust + Axum
+
+- **Rust** (edition 2024, 1.90+) with Cargo. Dependencies are in `backend/Cargo.toml` (`wide 1.8` requires Rust 1.90).
+
+| Action | Command |
+|--------|---------|
+| Dev server | `cd backend && cargo run` |
+| Build release | `cd backend && cargo build --release` |
+| Unit tests | `cd backend && cargo test` |
+| Lint | `cd backend && cargo clippy --all-targets -- -D warnings` |
+| Format check | `cd backend && cargo fmt --check` |
+
+## Backend layout
+
+- `src/routes/` — Axum endpoints (`mdoc`, `preview`, `files`, `health`)
+- `src/image/` — `reader.rs` (single-slice MRC/TIFF, parallel row bands), `binning.rs` (Lanczos-3 resize), `contrast.rs` (f32x8 SIMD autocontrast), `encoder.rs` (WebP lossless / PNG fast)
+- `src/matcher/cut_match.rs` — SubFramePath stem → image stem matching (memchr SIMD + rayon)
+- `src/cache/lru.rs` — LRU preview cache keyed by `(ts_id, frame, bin, format)`
+- `src/mdoc/` — SerialEM mdoc parser and writer (with timestamped backups)
+- `src/state/project_state.rs` — in-memory scan state
+
+## Important rules
+
+- MRC files must be **single-slice** (`nz == 1`); `read_image` rejects multi-slice volumes with a clear error.
+- Preview queries take `?bin=1|2|4|8&format=webp|png` (default `webp`, lossless).
+- Image matching cuts apply to the **SubFramePath filename stem** (extension stripped), not the mdoc filename.
+- Directory scans use `jwalk`; image matching uses `memchr` and `rayon`.

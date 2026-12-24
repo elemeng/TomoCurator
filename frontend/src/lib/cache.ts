@@ -7,8 +7,11 @@ const memoryCache = new Map<string, PngCacheItem>();
 
 // IndexedDB setup
 const DB_NAME = "TsSvCache";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_NAME = "pngs";
+// Bump the on-disk cache format alongside DB_VERSION. WebP previews are
+// smaller and encode faster than the old PNG previews.
+const CACHE_FORMAT_SUFFIX = "_webp";
 
 let db: IDBDatabase | null = null;
 
@@ -28,8 +31,8 @@ async function initDB(): Promise<IDBDatabase> {
       const database = (event.target as IDBOpenDBRequest).result;
       const oldVersion = event.oldVersion;
       // Bump version to purge stale cache entries from previous key formats
-      // (old format: {tsId}_{zIndex}_bin{bin}_q{quality}, new format: {tsId}_{zIndex}_bin{bin})
-      if (oldVersion < 2 && database.objectStoreNames.contains(STORE_NAME)) {
+      // (v1: PNG {tsId}_{zIndex}_bin{bin}; v3: WebP {tsId}_{zIndex}_bin{bin}_webp)
+      if (oldVersion < 3 && database.objectStoreNames.contains(STORE_NAME)) {
         database.deleteObjectStore(STORE_NAME);
       }
       if (!database.objectStoreNames.contains(STORE_NAME)) {
@@ -40,15 +43,15 @@ async function initDB(): Promise<IDBDatabase> {
 }
 
 function cacheKey(tsId: string, zIndex: number, bin = 8): string {
-  return `${tsId}_${zIndex}_bin${bin}`;
+  return `${tsId}_${zIndex}_bin${bin}${CACHE_FORMAT_SUFFIX}`;
 }
 
 // ── Read path ─────────────────────────────────────────────────
 
-/** Get PNG from cache hierarchy: Memory → IndexedDB → Backend.
+/** Get preview from cache hierarchy: Memory → IndexedDB → Backend.
  *
  *  Cache validity is determined by mrcPath: since MRC files are immutable,
- *  the same mrcPath guarantees the same source data. The PNG disk mtime
+ *  the same mrcPath guarantees the same source data. The preview disk mtime
  *  (x-png-mtime) is stored alongside to allow skipping unchanged entries
  *  during "Cache All" without re-downloading. */
 export async function getPng(
@@ -166,13 +169,13 @@ export async function putPng(
     const tx = database.transaction([STORE_NAME], "readwrite");
     tx.objectStore(STORE_NAME).put({ blob: data, mrcPath, pngMtime }, key);
   } catch (e) {
-    console.error("Failed to cache PNG in IndexedDB:", e);
+    console.error("Failed to cache preview in IndexedDB:", e);
   }
 }
 
 // ── Management ────────────────────────────────────────────────
 
-/** Delete a single PNG entry from memory and IndexedDB caches. */
+/** Delete a single preview entry from memory and IndexedDB caches. */
 async function deletePng(
   tsId: string,
   zIndex: number,
@@ -186,32 +189,68 @@ async function deletePng(
     const tx = database.transaction([STORE_NAME], "readwrite");
     tx.objectStore(STORE_NAME).delete(key);
   } catch (e) {
-    console.error("Failed to delete PNG from IndexedDB:", e);
+    console.error("Failed to delete preview from IndexedDB:", e);
   }
 }
 
-/** Validate cached PNGs for a tilt series against current backend mtimes.
- *  Evicts entries whose stored mtime differs from the disk PNG mtime.
- *  Entries with no disk PNG yet (mtime missing) are kept. */
+/** Validate cached previews for a tilt series against current backend mtimes.
+ *  Evicts entries whose stored mtime differs from the disk file mtime.
+ *  Entries with no disk file yet (mtime missing) are kept.
+ *  Uses one readonly IndexedDB transaction for the whole series instead of
+ *  one transaction per frame, which makes startup validation fast. */
 export async function validateTsCache(
   ts: TiltSeries,
   bin = 8,
 ): Promise<void> {
   try {
     const mtimes = await fetchMtimes(ts.id, bin);
-    for (const frame of ts.frames) {
-      const backendMtime = mtimes.get(frame.zIndex);
-      if (backendMtime === undefined) continue; // no disk PNG yet, keep cache
+    if (mtimes.size === 0) return;
 
-      const cached = await getPng(
-        ts.id,
-        frame.zIndex,
-        frame.mrcPath,
-        bin,
-      );
-      if (cached && cached.pngMtime !== backendMtime) {
-        await deletePng(ts.id, frame.zIndex, bin);
+    const frames = ts.frames.filter((f) => mtimes.has(f.zIndex));
+    if (frames.length === 0) return;
+
+    const database = await initDB();
+    const storeKeys = frames.map((frame) => cacheKey(ts.id, frame.zIndex, bin));
+    const stored = await new Promise<Map<string, { pngMtime?: number }>>(
+      (resolve, reject) => {
+        const result = new Map<string, { pngMtime?: number }>();
+        const tx = database.transaction([STORE_NAME], "readonly");
+        const store = tx.objectStore(STORE_NAME);
+        for (const key of storeKeys) {
+          const req = store.get(key);
+          req.onsuccess = () => {
+            if (req.result) {
+              result.set(key, req.result as { pngMtime?: number });
+            }
+          };
+        }
+        tx.oncomplete = () => resolve(result);
+        tx.onerror = () => reject(tx.error);
+      },
+    );
+
+    const staleKeys: string[] = [];
+    for (const frame of frames) {
+      const key = cacheKey(ts.id, frame.zIndex, bin);
+      const entry = stored.get(key);
+      if (!entry) continue;
+      const backendMtime = mtimes.get(frame.zIndex)!;
+      if ((entry.pngMtime || 0) !== backendMtime) {
+        staleKeys.push(key);
+        memoryCache.delete(key);
       }
+    }
+
+    if (staleKeys.length > 0) {
+      await new Promise<void>((resolve) => {
+        const tx = database.transaction([STORE_NAME], "readwrite");
+        const store = tx.objectStore(STORE_NAME);
+        for (const key of staleKeys) {
+          store.delete(key);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
     }
   } catch (e) {
     console.error(`[cache] Failed to validate ${ts.id}:`, e);
@@ -310,7 +349,7 @@ export async function cacheAllMdocs(
   let completedTs = 0;
 
   for (const ts of tiltSeries) {
-    // Evict stale entries before re-caching so we don't keep out-of-date PNGs.
+    // Evict stale entries before re-caching so we don't keep out-of-date previews.
     await validateTsCache(ts, bin);
     const result = await cacheMdoc(ts, bin, (current, total) => {
       onProgress?.({

@@ -64,6 +64,8 @@ async fn main() {
         .allow_methods(Any)
         .allow_headers(Any);
 
+    use tower_http::compression::CompressionLayer;
+
     // Build the application router with all route groups
     let app = Router::new()
         // API endpoints
@@ -72,10 +74,14 @@ async fn main() {
         .nest("/api/files", routes::files::router())
         // Root-level routes (health check)
         .merge(routes::health::router())
+        // Serve static frontend files for everything else
+        .fallback_service(ServeDir::new(&frontend_path).append_index_html_on_directories(true))
         // Apply CORS
         .layer(cors)
-        // Serve static frontend files for everything else
-        .fallback_service(ServeDir::new(&frontend_path).append_index_html_on_directories(true));
+        // Compress JSON/JS/CSS/HTML responses (images are already compressed).
+        .layer(CompressionLayer::new())
+        // Long-lived cache headers for content-hashed static assets.
+        .layer(axum::middleware::from_fn(add_cache_headers));
 
     // Determine port — env var, or default 8088
     let default_port: u16 = std::env::var("PORT")
@@ -143,4 +149,34 @@ async fn main() {
     axum::serve(listener, app)
         .await
         .expect("Server failed");
+}
+
+/// Add cache headers for static frontend assets:
+/// - `/_next/static/*` files are content-hashed → immutable one-year cache.
+/// - HTML/root responses stay revalidateable so new releases take effect.
+async fn add_cache_headers(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::header::{CACHE_CONTROL, HeaderValue};
+
+    let path = request.uri().path().to_string();
+    let mut response = next.run(request).await;
+
+    let cache_value = if path.starts_with("/_next/static/") {
+        Some("public, max-age=31536000, immutable")
+    } else if path.starts_with("/_next/") || path.starts_with("/api/") {
+        None
+    } else {
+        Some("public, max-age=0, must-revalidate")
+    };
+
+    if let Some(value) = cache_value {
+        response
+            .headers_mut()
+            .entry(CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static(value));
+    }
+
+    response
 }

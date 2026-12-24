@@ -1,5 +1,5 @@
 #!/usr/bin/env -S deno run --allow-all --unstable-detect-cjs --unsafe-proto --node-modules-dir=auto
-// E2E test: scan test project, verify existing mrc frames show PNG thumbnails
+// E2E test: scan test project, verify existing mrc frames show WebP preview thumbnails
 import { chromium } from "npm:playwright@1.61";
 import { delay } from "jsr:@std/async@1/delay";
 
@@ -136,14 +136,14 @@ async function main() {
 
     await delay(2000); // let thumbnails start loading
 
-    // 12. Count all <img> elements (including SVG placeholders and real PNGs)
+    // 12. Count all <img> elements (including SVG placeholders and real previews)
     const images = page.locator("img");
     const imgCount = await images.count();
     console.log(`[e2e] Total <img> elements: ${imgCount}`);
 
-    // 13. Wait for real PNGs (blob: URLs from MRC→PNG pipeline)
+    // 13. Wait for real previews (blob: URLs from MRC→WebP pipeline)
     //     Position_1_4 has 12 matching .mrc files in test/mrc/,
-    //     so at least 12 frames should show real PNG images.
+    //     so at least 12 frames should show real preview images.
     let realImages = 0;
     let hasSvgPlaceholder = false;
     for (let attempt = 0; attempt < 15 && (realImages < 12 || !hasSvgPlaceholder); attempt++) {
@@ -157,31 +157,31 @@ async function main() {
         }
       }
       if (realImages < 12 || !hasSvgPlaceholder) {
-        console.log(`[e2e] Waiting for PNGs... (attempt ${attempt + 1}/15: ${realImages} real, SVG placeholders: ${hasSvgPlaceholder})`);
+        console.log(`[e2e] Waiting for previews... (attempt ${attempt + 1}/15: ${realImages} real, SVG placeholders: ${hasSvgPlaceholder})`);
         await delay(2000);
       }
     }
 
-    console.log(`[e2e] MRC-derived PNG thumbnails: ${realImages} (expected >= 12)`);
+    console.log(`[e2e] MRC-derived WebP thumbnails: ${realImages} (expected >= 12)`);
     console.log(`[e2e] SVG placeholders present for unmatched frames: ${hasSvgPlaceholder}`);
 
     // Assertions
     if (realImages < 12) {
-      await page.screenshot({ path: "/tmp/TomoCurator-e2e-too-few-pngs.png", fullPage: true });
+      await page.screenshot({ path: "/tmp/TomoCurator-e2e-too-few-previews.png", fullPage: true });
       throw new Error(
-        `Expected at least 12 real PNGs from MRC files, but only ${realImages} found`
+        `Expected at least 12 real previews from MRC files, but only ${realImages} found`
       );
     }
 
-    // 14. Verify preview API directly — confirm MRC→PNG encoding works
+    // 14. Verify preview API directly — confirm MRC→WebP encoding works
     const previewRes = await fetch(
-      `http://localhost:${BACKEND_PORT}/api/preview/Position_1_13/6?bin=8`,
+      `http://localhost:${BACKEND_PORT}/api/preview/Position_1_13/6?bin=8&format=webp`,
     );
     if (previewRes.ok) {
       const blob = await previewRes.blob();
       console.log(`[e2e] ✅ Preview API: HTTP 200, ${blob.size} bytes (from MRC Position_1_13 frame 6)`);
       if (blob.size < 100) {
-        throw new Error(`PNG too small (${blob.size} bytes), likely corrupt`);
+        throw new Error(`Preview too small (${blob.size} bytes), likely corrupt`);
       }
     } else {
       throw new Error(`Preview API returned ${previewRes.status}`);
