@@ -1,6 +1,6 @@
 [package]
 name = "ts-sv-backend"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2024"
 description = "CryoET Tilt Series API - Axum backend"
 
@@ -27,8 +27,6 @@ uuid = { version = "1", features = ["v4"] }
 emdoc = { version = "0.2.1", features = ["serde"] }
 half = "2.7.1"
 rayon = "1"
-memchr = "2"
 mrc = "0.8.0"
-jwalk = "0.9.0"
 wide = "1.8.0"
 futures-util = "0.3.34"

@@ -23,10 +23,6 @@ export interface ScanConfig {
   mdoc_dir: string;
   image_dir: string;
   png_dir: string;
-  mdoc_prefix_cut?: number;
-  mdoc_suffix_cut?: number;
-  image_prefix_cut?: number;
-  image_suffix_cut?: number;
 }
 
 /** Selection state: Map<mdocPath, Map<zIndex, boolean>> */

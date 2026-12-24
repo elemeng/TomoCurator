@@ -130,7 +130,7 @@ export function Gallery() {
     async (config: ScanConfig) => {
       scanningRef.current = true;
       const collected: TiltSeries[] = [];
-      setScanPhase("indexing-images");
+      setScanPhase("scanning-mdocs");
       try {
         await scanProject(
           config,
@@ -431,9 +431,7 @@ export function Gallery() {
         {scanPhase && (
           <div className="mb-4 rounded-lg border bg-muted p-4">
             <p className="text-sm font-medium">
-              {scanPhase === "indexing-images"
-                ? "Scanning project — indexing image directory..."
-                : "Scanning project — parsing mdoc files..."}
+              Scanning project — parsing mdoc files...
             </p>
           </div>
         )}

@@ -19,7 +19,7 @@ const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
  * returning a single JSON object are still handled.
  */
 export interface ScanStatus {
-  phase: "indexing-images" | "scanning-mdocs";
+  phase: "scanning-mdocs";
   detail?: Record<string, unknown>;
 }
 
@@ -143,27 +143,6 @@ export async function fetchPng(
   const blob = await response.blob();
   const pngMtime = parseInt(response.headers.get("x-png-mtime") || "0", 10);
   return { blob, pngMtime };
-}
-
-export interface WarmResult {
-  frames: { zIndex: number; mtime: number }[];
-  rendered: number;
-  total: number;
-  errors: { zIndex: number; error: string }[];
-}
-
-/** Ask the backend to render all missing previews of one tilt series in
- *  parallel, and return per-frame disk mtimes plus per-frame errors. */
-export async function warmPreviews(tsId: string, bin = 8): Promise<WarmResult> {
-  const response = await fetch(
-    `${API_BASE}/api/preview/${encodeURIComponent(tsId)}/warm?bin=${bin}&format=${PREVIEW_FORMAT}`,
-    { method: "POST" },
-  );
-  if (!response.ok) {
-    const message = (await response.text()).trim();
-    throw new Error(message || `Failed to warm previews (${response.status})`);
-  }
-  return response.json();
 }
 
 // ==================== Save / Delete ====================

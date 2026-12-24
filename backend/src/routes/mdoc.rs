@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::mdoc::parser::parse_mdoc_file;
 use crate::mdoc::writer::{create_timestamped_backup, write_mdoc_with_selections};
 use crate::image::encoder::ImageFormat;
-use crate::matcher::cut_match::{CutParams, ImageMatcher};
+use crate::matcher::image_match::ImageMatcher;
 use crate::models::types::{
     DeleteAllRequest, SaveAllRequest, SaveAllResponse, ScanConfig, TiltSeries,
 };
@@ -65,36 +65,26 @@ async fn scan_project(
             }))
             .unwrap_or_default()
         };
-        let _ = tx.blocking_send(status("indexing-images", serde_json::json!({})));
-
-        let mut matcher = ImageMatcher::new(
-            &scan_config.image_dir,
-            CutParams::from_i32(
-                scan_config.mdoc_prefix_cut,
-                scan_config.mdoc_suffix_cut,
-                scan_config.image_prefix_cut,
-                scan_config.image_suffix_cut,
-            ),
-        );
-        matcher.build_cache();
-        let _ = tx.blocking_send(status(
-            "scanning-mdocs",
-            serde_json::json!({ "images": matcher.len() }),
-        ));
+        let matcher = ImageMatcher::new(&scan_config.image_dir);
+        let _ = tx.blocking_send(status("scanning-mdocs", serde_json::json!({})));
 
         let mut found = 0usize;
-        let walker = jwalk::WalkDir::new(Path::new(&scan_config.mdoc_dir))
-            .max_depth(10)
-            .skip_hidden(false)
-            .sort(true);
-        for entry in walker.into_iter().filter_map(|e| e.ok()) {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("mdoc") {
-                continue;
-            }
+        let mut mdoc_paths: Vec<std::path::PathBuf> = std::fs::read_dir(&scan_config.mdoc_dir)
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_file())
+                    .filter(|path| {
+                        path.extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("mdoc"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        mdoc_paths.sort();
+        for path in mdoc_paths {
             match parse_mdoc_file(&path.to_string_lossy(), &matcher) {
                 Ok(ts) => {
                     found += 1;

@@ -108,11 +108,11 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 - **Binning Control** — Adjust preview binning (1x, 2x, 4x, 8x) from the toolbar, with Lanczos-3 anti-aliased resampling
 - **Sorting** — Sort frames by tilt angle (ascending) or by acquisition time (DateTime from mdoc)
 - **Deleted Frame Recovery** — "Show Deleted" toggle reveals removed frames with a pink dashed outline; re-select and save to restore
-- **Automatic Preview Rendering** — Scanning immediately feeds frames into a backend render pool that renders previews at full speed independently of the frontend; the browser loads them one tilt series at a time and caches them. No viewport lazy-loading or manual cache button
+- **Automatic Preview Rendering** — Scanning immediately feeds frames into a backend render pool that renders previews at full speed independently of the frontend; the browser loads them one tilt series at a time with per-frame concurrent GETs and caches them. No viewport lazy-loading or manual cache button
 - **Streaming Scan** — The scan endpoint streams results as NDJSON: each tilt series card appears with loading placeholders as soon as its mdoc is parsed
-- **Image Matching** — Automatic extension-agnostic matching from each mdoc SubFramePath filename stem (extension stripped) to image filenames in the chosen directory, with optional prefix/suffix cuts on the SubFramePath stem and image filename stem. Zero cuts means fully automatic matching.
+- **Image Matching** — Each mdoc SubFramePath filename stem (extension stripped) resolves directly to `<image_dir>/<stem>.mrc` (`.eer`/`.tif` in the mdoc map to `.mrc` on disk). No directory scan.
 - **Single-Slice MRC** — Only single-slice MRC files (`nz = 1`) are accepted; multi-slice volumes are rejected with a clear error message
-- **High Performance** — Lossless WebP previews (PNG still available), LRU preview caching (2GB), in-flight request deduplication, parallel SIMD image pipeline, parallel directory scanning (jwalk), parallel SIMD substring matching (memchr + rayon), HTTP compression (gzip/brotli), immutable static asset caching
+- **High Performance** — Lossless WebP previews (PNG still available), LRU preview caching (2GB), background render pool, parallel SIMD image pipeline, O(1) exact-stem image matching, HTTP compression (gzip/brotli), immutable static asset caching
 - **MRC Support** — Reads MRC mode 0/1/2/6/12 (Int8, Int16, Float32, Uint16, Float16) and TIFF files
 - **Automatic Backups** — Timestamped `.mdoc.{timestamp}.bak` files on every destructive operation
 - **Self-contained** — No Rust, Bun, Node.js, or Python required at runtime
@@ -128,7 +128,7 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 | GET | `/api/mdoc/{ts_id}` | Get specific tilt series |
 | POST | `/api/mdoc/save-all` | Save frame selections for multiple mdocs |
 | POST | `/api/mdoc/delete-all` | Delete mdoc files (with timestamped backup) |
-| POST | `/api/preview/{ts_id}/warm?bin=8&format=webp` | Wait for the render pool to finish all previews of a tilt series; returns per-frame mtimes and errors |
+| POST | `/api/preview/{ts_id}/warm?bin=8&format=webp` | Optional: wait for the render pool to finish all previews of a tilt series (the UI uses per-frame GETs) |
 | GET | `/api/preview/{ts_id}/{frame_id}?bin=8&format=webp` | Get preview of a frame. `format=webp` (default) or `format=png` |
 | GET | `/api/files/user-home` | User home directory |
 | GET | `/api/files/list?path=/data` | List directory contents |
@@ -195,7 +195,7 @@ TomoCurator/
 │   │   ├── mdoc/      # MDOC parsing & writing
 │   │   ├── image/     # Image processing (read, Lanczos-3 resize, SIMD contrast, WebP/PNG encode)
 │   │   ├── cache/     # LRU memory cache
-│   │   ├── matcher/   # SubFramePath → image matching (cut stems, memchr SIMD + rayon)
+│   │   ├── matcher/   # SubFramePath stem → <image_dir>/<stem>.mrc resolution
 │   │   ├── state/     # In-memory project state
 │   │   └── models/    # Shared types
 │   └── Cargo.toml

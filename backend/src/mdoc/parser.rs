@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::matcher::cut_match::ImageMatcher;
+use crate::matcher::image_match::ImageMatcher;
 use crate::models::types::{Frame, TiltSeries};
 
 /// Parse an mdoc file using the `emdoc` crate and return a TiltSeries.
@@ -31,8 +31,8 @@ pub fn parse_mdoc_file(mdoc_path: &str, matcher: &ImageMatcher) -> Result<TiltSe
 
         angles.push(angle);
 
-        // Parse SubFramePath and match to image file via its cut stem
-        let (mrc_path, matched, mrc_mtime) = block
+        // Parse SubFramePath and resolve the matching .mrc file
+        let (mrc_path, matched) = block
             .get("SubFramePath")
             .map(|subframe_path| {
                 let filename = Path::new(&subframe_path.replace('\\', "/"))
@@ -41,14 +41,8 @@ pub fn parse_mdoc_file(mdoc_path: &str, matcher: &ImageMatcher) -> Result<TiltSe
                     .unwrap_or_default();
 
                 match matcher.match_subframe_path(subframe_path) {
-                    Some(path) => {
-                        let mtime = std::fs::metadata(&path)
-                            .and_then(|m| m.modified())
-                            .map(|t| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
-                            .unwrap_or(0);
-                        (path, true, mtime)
-                    }
-                    None => (filename, false, 0),
+                    Some(path) => (path, true),
+                    None => (filename, false),
                 }
             })
             .unwrap_or_default();
@@ -58,7 +52,6 @@ pub fn parse_mdoc_file(mdoc_path: &str, matcher: &ImageMatcher) -> Result<TiltSe
             angle,
             mrc_path,
             selected: matched,
-            mrc_mtime,
             date_time: block.get("DateTime").unwrap_or_default().trim().to_string(),
         });
     }

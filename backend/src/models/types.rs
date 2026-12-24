@@ -14,9 +14,6 @@ pub struct Frame {
     pub angle: f64,
     pub mrc_path: String,
     pub selected: bool,
-    /// Source MRC file modification time (epoch seconds). Used by the frontend
-    /// to validate whether a cached preview is still fresh for this source file.
-    pub mrc_mtime: u64,
     /// DateTime from the mdoc entry (HH:MM:SS DD-Mon-YY format).
     /// Used by the frontend for time-based sorting of frames.
     #[serde(default)]
@@ -39,14 +36,6 @@ pub struct ScanConfig {
     pub mdoc_dir: String,
     pub image_dir: String,
     pub png_dir: String,
-    #[serde(default)]
-    pub mdoc_prefix_cut: i32,
-    #[serde(default)]
-    pub mdoc_suffix_cut: i32,
-    #[serde(default)]
-    pub image_prefix_cut: i32,
-    #[serde(default)]
-    pub image_suffix_cut: i32,
 }
 
 /// Request to save all mdoc changes.

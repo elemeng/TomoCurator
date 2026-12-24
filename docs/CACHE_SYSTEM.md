@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document describes the caching architecture for preview images, MDOC files, and application state in the CryoET Tilt Series Curator (v1.2.0).
+This document describes the caching architecture for preview images, MDOC files, and application state in the CryoET Tilt Series Curator (v1.2.1).
 
 Preview images are encoded as **lossless WebP** by default (PNG remains available via `?format=png`). All caches are keyed by format so WebP and PNG entries never collide.
 
@@ -78,9 +78,9 @@ async function loadTiltSeriesPreviews(
 ```
 
 1. The gallery calls `loadTiltSeriesPreviews` for each tilt series sequentially whenever the loaded tilt series or the binning factor changes (`gallery.tsx` effect). There is no viewport lazy-loading and no manual Cache/Clear button.
-2. `POST /api/preview/{tsId}/warm?bin=N&format=webp` makes the backend render every missing preview of that series in parallel (disk/memory hits are skipped) and returns per-frame disk mtimes plus per-frame errors.
-3. The frontend then serves each frame from memory cache when its stored `mtime` equals the backend mtime, otherwise from IndexedDB when it matches, otherwise fetches it once from the backend (`GET /api/preview/{tsId}/{frameId}`) and stores it in both caches. Fetch concurrency is 4.
-4. Previews are published into the shared store as they arrive, so thumbnails render progressively.
+2. Frames already in the browser cache (memory or IndexedDB, matched by `mrcPath` since MRC sources are immutable) are served locally with no request.
+3. Missing frames are fetched with concurrent per-frame GETs (`CONCURRENCY = 12`). There is no group-wide `warm` barrier: the backend already renders frames in its background pool as the scan discovers them, and each GET waits only for its own frame's job. Previews are published into the shared store as each blob arrives, so thumbnails render progressively within a tilt series.
+4. IndexedDB reads and writes are batched: one readonly transaction per tilt series before fetching, one readwrite transaction for all newly downloaded frames afterwards.
 
 
 ### Backend Background Render Pool (`backend/src/render.rs`)
@@ -114,7 +114,7 @@ independent of any frontend request:
 **Warm endpoint (`POST /api/preview/{ts_id}/warm`):**
 - Joins the background render queue for every frame with an absolute `mrc_path` (the scan already enqueued them for `bin=8` / WebP).
 - Missing `bin`/format combinations are enqueued and rendered by the same worker pool; the endpoint just waits for completion.
-- Returns `{ frames: [{ zIndex, mtime }], rendered, total, errors: [{ zIndex, error }] }`.
+- Returns `{ frames: [{ zIndex, mtime }], rendered, cached, total, errors: [{ zIndex, error }] }`: `rendered` counts frames newly rendered, `cached` counts frames whose on-disk preview was reused.
 
 **Entry Fields:**
 - `data: Vec<u8>` — encoded image bytes (WebP or PNG)
@@ -257,13 +257,11 @@ function clearAllSelections(): void
 - `mrcMtime`: Source file modification time
 - `DateTime`: Frame timestamp for time-based sorting
 
-**Image matching (`backend/src/matcher/cut_match.rs`):**
+**Image resolution (`backend/src/matcher/image_match.rs`):**
 
-1. Parse the `SubFramePath`, take its basename, strip the extension → mdoc stem.
-2. Apply `mdoc_prefix_cut` / `mdoc_suffix_cut` to that stem → match key.
-3. For every image under `image_dir`, apply `image_prefix_cut` / `image_suffix_cut` to its stem.
-4. Match by substring containment (`memchr::memmem` SIMD finder; parallel via `rayon` when ≥64 candidates). Extensions are ignored, so `.eer`/`.tif` entries match `.mrc` files.
-5. With all cuts at 0 the same logic performs automatic extension-agnostic matching.
+1. Parse the `SubFramePath`, take its basename, strip the extension → SubFramePath stem.
+2. Build the image path directly: `image_dir / <SubFramePath stem>.mrc`, and check it exists (no directory scan).
+3. Extensions in the mdoc (`.eer`/`.tif`) are ignored; the on-disk file is always `.mrc` (WarpTools `average` output).
 
 **Returns:** `Result<TiltSeries, String>` with parsed frames
 
@@ -288,7 +286,7 @@ pub fn write_mdoc_with_selections(
 ### API Endpoints (`backend/src/routes/mdoc.rs`)
 
 ```
-POST /api/mdoc/scan           # Scan directory (jwalk), stream NDJSON: status lines,
+POST /api/mdoc/scan           # Scan directory (std::fs::read_dir), stream NDJSON: status lines,
                               # one {type:"tiltSeries"} line per parsed mdoc,
                               # then {type:"done", total}
 GET  /api/mdoc/list           # List all tilt series
@@ -362,7 +360,7 @@ toast.info('No changes to save');
 'ts_tiltSeries'           // Tilt series data
 'ts_selections'           // Frame selections (debounced 1s)
 'ts_storage_version'      // Cache version (purges stale data on mismatch)
-'ts_scan_config'          // Persisted scan dialog config (paths + cut values)
+'ts_scan_config'          // Persisted scan dialog config (paths)
 'gallery_thumbSize'       // Thumbnail width in pixels
 'gallery_bin'             // Preferred binning factor
 ```
@@ -423,7 +421,7 @@ Delete → Backup → Delete file → Remove from project_state
 - Two-tier design balances speed and capacity
 - LRU eviction prevents memory overflow
 - IndexedDB provides persistence across reloads
-- Tilt-series prefetch: one `warm` call renders all missing previews on the backend, then the frontend downloads them with 4-way concurrency
+- Tilt-series prefetch: per-frame concurrent GETs (12-way), no group barrier; backend render pool runs independently
 - Concurrent task deduplication prevents duplicate preview generation
 
 **Optimizations (v1.1.0/v1.2.0):**
@@ -443,10 +441,9 @@ Delete → Backup → Delete file → Remove from project_state
 - ImageMatcher cache for file lookups
 
 **Optimizations (v1.1.0/v1.2.0):**
-- SubFramePath stem matching (extension-agnostic) with configurable cuts
-- `memchr::memmem` SIMD substring search; parallel over candidates with `rayon`
-- `jwalk` parallel directory scanning for mdocs and images
-- `Cargo.toml` dependencies: `mrc 0.8.0`, `jwalk 0.9.0`, `wide 1.8.0`, `rayon 1`, `memchr 2`
+- Direct path resolution: `image_dir / <SubFramePath stem>.mrc` with an existence check (no image directory scan, no cut logic)
+- Flat `std::fs::read_dir` listing for mdocs (`.mdoc` only)
+- `Cargo.toml` dependencies: `mrc 0.8.0`, `wide 1.8.0`, `rayon 1`
 
 ### Potential Issues
 
@@ -511,9 +508,6 @@ async function listTiltSeries(): Promise<TiltSeries[]>
 
 // Fetch preview image from backend (WebP by default; surfaces backend error text)
 async function fetchPng(tsId: string, zIndex: number, bin?: number): Promise<{ blob: Blob; pngMtime: number }>
-
-// Warm all missing previews of a tilt series in parallel; returns mtimes + errors
-async function warmPreviews(tsId: string, bin?: number): Promise<WarmResult>
 
 // Save all selections (batch)
 async function saveAll(tiltSeries: TiltSeries[], selectionsState: SelectionState, deletePaths?: string[]): Promise<SaveAllResult>
@@ -600,7 +594,7 @@ Response: image/webp or image/png (with x-png-mtime header)
 # Warm missing previews of a tilt series (parallel render on the backend)
 POST /api/preview/{ts_id}/warm
 Query: bin (1,2,4,8), format ("webp" default | "png")
-Response: { frames: [{zIndex, mtime}], rendered, total, errors: [{zIndex, error}] }
+Response: { frames: [{zIndex, mtime}], rendered, cached, total, errors: [{zIndex, error}] }
 ```
 
 ---
@@ -633,10 +627,6 @@ interface ScanConfig {
   mdoc_dir: string;
   image_dir: string;
   png_dir: string;
-  mdoc_prefix_cut?: number;
-  mdoc_suffix_cut?: number;
-  image_prefix_cut?: number;
-  image_suffix_cut?: number;
 }
 
 // Selection state
@@ -691,13 +681,6 @@ pub struct ScanConfig {
     pub image_dir: String,
     pub png_dir: String,
     #[serde(default)]
-    pub mdoc_prefix_cut: i32,
-    #[serde(default)]
-    pub mdoc_suffix_cut: i32,
-    #[serde(default)]
-    pub image_prefix_cut: i32,
-    #[serde(default)]
-    pub image_suffix_cut: i32,
 }
 
 #[derive(Debug, Serialize)]
@@ -717,7 +700,7 @@ pub struct SaveAllResponse {
 
 ### When Using Preview Cache
 
-1. **Use `loadTiltSeriesPreviews()` for all preview loading** — it handles warm, cache lookup and progressive rendering
+1. **Use `loadTiltSeriesPreviews()` for all preview loading** — it handles cache lookup and progressive per-frame loading
 2. **Let LRU manage memory** — Don't manually clear unless necessary; items stay in IndexedDB
 
 ### When Using MDOC Cache
@@ -751,8 +734,8 @@ pub struct SaveAllResponse {
 - Solution: Reduce `MAX_MEMORY_CACHE` or clear cache
 
 **Problem:** Stale previews after file changes
-- Check: the `warm` call succeeded and the stored `pngMtime` matches the backend mtime
-- Solution: Re-scan project (it re-warms and revalidates) or clear the browser cache
+- Check: the per-frame GET succeeded and the backend job status is `Ok`
+- Solution: Re-scan project or reload the page
 
 **Problem:** IndexedDB entries not found after upgrade
 - Check: DB version was bumped (purges old format entries)
@@ -830,7 +813,7 @@ pub struct SaveAllResponse {
 - **Backend MDOC API:** `backend/src/routes/mdoc.rs`
 - **Backend Preview API:** `backend/src/routes/preview.rs`
 - **Image Pipeline:** `backend/src/image/` (reader, binning, contrast, encoder)
-- **Matcher:** `backend/src/matcher/cut_match.rs`
+- **Matcher:** `backend/src/matcher/image_match.rs`
 - **MDOC Parser:** `backend/src/mdoc/parser.rs`
 - **MDOC Writer:** `backend/src/mdoc/writer.rs`
 - **Backend Types:** `backend/src/models/types.rs`
