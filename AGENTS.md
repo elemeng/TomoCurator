@@ -1,29 +1,31 @@
 <!-- BEGIN:nextjs-agent-rules -->
-# Frontend Toolchain: Deno + Next.js 16
+# Frontend Toolchain: Bun + Next.js 16
 
 ## Runtime
 
-- **Deno 2.9.2** is the JavaScript/TypeScript runtime and package manager.
-  `node` is NOT available — never use npm, npx, node, or package.json scripts directly.
-- All JS/TS files run with Deno's built-in TypeScript support (no tsc config needed).
+- **Bun 1.3+** is the JavaScript/TypeScript runtime and package manager.
+- **`node` / `npm` / `npx` are NOT available** — use `bun` / `bunx` and `bun run <script>`.
+- `bun.lock` is the lockfile; restore dependencies with `bun install` (CI: `bun install --frozen-lockfile`).
+- Deno has been retired from this project (the former `deno.json` / `deno.lock` are gone).
 
 ## Commands
 
 | Action | Command |
 |--------|---------|
-| Install deps | `deno install --allow-scripts` |
-| Dev server | `deno task dev` |
-| Production build | `deno task build` (static export to `out/`) |
-| Format code | `deno fmt` |
-| Lint | `deno lint` |
+| Install deps | `bun install` |
+| Dev server | `bun run dev` |
+| Production build | `bun run build` (static export to `out/`) |
+| Script runner | `bun run <script>` (reads `package.json` scripts) |
+| Lint | `bun run lint` |
 
 ## Configuration
 
-- **`deno.json`** — project config (tasks, unstable flags, compiler options)
+- **`package.json`** — dependencies and scripts (`dev`, `build`, `start`, `lint`), `packageManager: bun@1.3.14`
+- **`bun.lock`** — dependency lockfile
 - **`next.config.mjs`** — Next.js config (static export mode: `output: "export"`)
-- **`package.json`** — kept only for npm dependency declarations; Deno reads it
-- **`node_modules/`** — exists because Next.js requires it; managed by `deno install`
-- Dependencies use `npm:` specifiers (e.g. `npm:next@16`, `npm:react@19`)
+- **`node_modules/`** — managed by `bun install`
+- The root `package.json` / `bun.lock` only exist for the Playwright-based E2E test (`bun run e2e`); the frontend has its own `frontend/package.json` + `frontend/bun.lock`.
+- **`tsconfig.json`** — TypeScript config (Next.js + `@/*` path alias)
 
 ## API Calls
 
@@ -31,21 +33,12 @@
 - In dev mode, set `NEXT_PUBLIC_API_BASE=http://localhost:8000` in `.env.local`
 - In production, the Rust backend serves both the API and the static frontend on one port
 
-## Key Deno flags in deno.json
-
-```json
-{
-  "unstable": ["detect-cjs", "node-globals", "unsafe-proto", "sloppy-imports"],
-  "nodeModulesDir": "auto"
-}
-```
-
 ## Deployment
 
 - Build the release tarball: `./build-release.sh` (from project root)
-- This runs `cargo build --release` and `deno task build`, then packages everything
-- The tarball is fully self-contained — no Rust or Deno needed on the target machine
-<!-- END:nextjs-agent-rules -->
+- This runs `cargo build --release --target x86_64-unknown-linux-musl` and `bun run build`, then packages everything
+- The tarball is fully self-contained — no Rust, Bun, or Node needed on the target machine
+<!-- END:nextjs-agent-rules --><!-- END:nextjs-agent-rules -->
 
 ---
 

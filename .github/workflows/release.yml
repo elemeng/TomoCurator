@@ -30,10 +30,10 @@ jobs:
       - name: Install musl-gcc (for fully static linking)
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - name: Install Deno
-        uses: denoland/setup-deno@v2
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          deno-version: v2.x
+          bun-version: latest
 
       - name: Build Rust backend (fully static musl)
         working-directory: ./backend
@@ -44,7 +44,8 @@ jobs:
       - name: Build static frontend
         working-directory: ./frontend
         run: |
-          deno task build
+          bun install --frozen-lockfile
+          bun run build
 
       - name: Package release tarball
         run: |
@@ -140,11 +141,11 @@ jobs:
 
             #### 🧪 Testing
             - Backend unit tests: matcher, single/multi-slice MRC reader, Lanczos-3 vs `image` crate reference, SIMD binning, encoders
-            - Deno-based E2E test with Playwright (WebP previews)
+            - Bun-based E2E test with Playwright (WebP previews)
             - Full release pipeline test script (`test.sh`)
 
             #### 📚 Documentation
             - Updated README with new pipeline, matching rules and API query parameters
             - Rewritten docs/CACHE_SYSTEM.md for WebP previews, format-aware caches and SIMD pipeline
 
-files: ${{ env.TARBALL }}
+          files: ${{ env.TARBALL }}

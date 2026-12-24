@@ -1,11 +1,10 @@
 # --- Rust / Backend ---
 backend/target/
 
-# --- Frontend (Next.js / Deno) ---
+# --- Frontend (Next.js / Bun) ---
 frontend/node_modules/
 frontend/.next/
 frontend/out/
-frontend/deno.lock
 
 # --- Environment ---
 .env

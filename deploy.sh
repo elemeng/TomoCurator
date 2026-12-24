@@ -17,8 +17,8 @@ readonly FRONTEND_DIR="$PROJECT_ROOT/frontend"
 readonly BACKEND_DIR="$PROJECT_ROOT/backend"
 readonly LOGS_DIR="$PROJECT_ROOT/logs"
 
-# Ensure Deno and Cargo are on PATH
-export PATH="$HOME/.deno/bin:$HOME/.cargo/bin:$PATH"
+# Ensure Bun and Cargo are on PATH
+export PATH="$HOME/.bun/bin:$HOME/.cargo/bin:$PATH"
 
 # Service configuration
 readonly FRONTEND_PORT=${FRONTEND_PORT:-5173}
@@ -140,18 +140,15 @@ start_frontend() {
     fi
     
     if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
-        info "Installing frontend dependencies with Deno..."
+        info "Installing frontend dependencies with Bun..."
         cd "$FRONTEND_DIR"
-        if ! deno install --allow-scripts 2>/dev/null; then
-            warn "deno install failed, attempting with auto node_modules..."
-            deno install --allow-scripts --node-modules-dir=auto || warn "deno install failed, continuing anyway..."
-        fi
+        bun install --frozen-lockfile || warn "bun install failed, continuing anyway..."
         cd "$PROJECT_ROOT"
     fi
 
     ensure_directories
     cd "$FRONTEND_DIR"
-    nohup npx next dev --host "$FRONTEND_HOST" -p "$FRONTEND_PORT" > "$FRONTEND_LOG" 2>&1 &
+    nohup bunx next dev --hostname "$FRONTEND_HOST" -p "$FRONTEND_PORT" > "$FRONTEND_LOG" 2>&1 &
     local pid=$!
     cd "$PROJECT_ROOT"
     
