@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useAppState } from "@/lib/store";
 import { saveAll, scanProject, listTiltSeries } from "@/lib/api";
-import { loadTiltSeriesPreviews } from "@/lib/cache";
+import { clearCache, loadTiltSeriesPreviews } from "@/lib/cache";
 import { TiltSeriesCard } from "./tilt-series-card";
 import { ScanDialog } from "./scan-dialog";
 import type { Frame, ScanConfig, TiltSeries } from "@/lib/types";
@@ -28,6 +28,7 @@ export function Gallery() {
   const [thumbSize, setThumbSize] = useState(128);
   const [bin, setBin] = useState(8);
   const [isSaving, setIsSaving] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [showScanDialog, setShowScanDialog] = useState(false);
   const [loadingTs, setLoadingTs] = useState<string | null>(null);
   const [scanPhase, setScanPhase] = useState<string | null>(null);
@@ -168,6 +169,25 @@ export function Gallery() {
     if (scanningRef.current) return;
     if (tiltSeries.length === 0) return;
     loadAllPreviews(tiltSeries, bin);
+  }, [tiltSeries, bin, loadAllPreviews]);
+
+  const handleRefreshCache = useCallback(async () => {
+    if (tiltSeries.length === 0) {
+      toast.info("No tilt series loaded");
+      return;
+    }
+    setIsRefreshing(true);
+    try {
+      await clearCache();
+      await loadAllPreviews(tiltSeries, bin);
+      toast.success("Cache refreshed");
+    } catch (e) {
+      toast.error("Refresh failed", {
+        description: e instanceof Error ? e.message : "Unknown error",
+      });
+    } finally {
+      setIsRefreshing(false);
+    }
   }, [tiltSeries, bin, loadAllPreviews]);
 
   const handleSaveAll = useCallback(async () => {
@@ -368,6 +388,15 @@ export function Gallery() {
                 {thumbSize}px
               </span>
             </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleRefreshCache}
+              disabled={isRefreshing || loadingTs !== null}
+              title="Clear cached previews and fetch them from the backend again"
+            >
+              {isRefreshing ? "Refreshing..." : "Refresh Cache"}
+            </Button>
             <Button
               variant="default"
               size="sm"

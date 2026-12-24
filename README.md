@@ -108,7 +108,8 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 - **Binning Control** — Adjust preview binning (1x, 2x, 4x, 8x) from the toolbar, with Lanczos-3 anti-aliased resampling
 - **Sorting** — Sort frames by tilt angle (ascending) or by acquisition time (DateTime from mdoc)
 - **Deleted Frame Recovery** — "Show Deleted" toggle reveals removed frames with a pink dashed outline; re-select and save to restore
-- **Automatic Preview Rendering** — Scanning immediately feeds frames into a backend render pool that renders previews at full speed independently of the frontend; the browser loads them one tilt series at a time with per-frame concurrent GETs and caches them. No viewport lazy-loading or manual cache button
+- **Automatic Preview Rendering** — Scanning immediately feeds frames into a backend render pool that renders previews at full speed independently of the frontend; the browser loads them one tilt series at a time with per-frame concurrent GETs and caches them
+- **Refresh Cache** — One button that clears the browser preview cache (memory + IndexedDB) and re-fetches all previews from the backend
 - **Streaming Scan** — The scan endpoint streams results as NDJSON: each tilt series card appears with loading placeholders as soon as its mdoc is parsed
 - **Image Matching** — Each mdoc SubFramePath filename stem (extension stripped) resolves directly to `<image_dir>/<stem>.mrc` (`.eer`/`.tif` in the mdoc map to `.mrc` on disk). No directory scan.
 - **Single-Slice MRC** — Only single-slice MRC files (`nz = 1`) are accepted; multi-slice volumes are rejected with a clear error message

@@ -111,22 +111,9 @@ jobs:
 
             ---
 
-            ### What's new in v1.2.1
+            ### What's new in v1.2.2
 
-            #### ⚡ Much faster scanning
-            - **Direct image path resolution** — each mdoc `SubFramePath` stem resolves directly to `<image_dir>/<stem>.mrc` with an existence check (no image directory scan, no index, no search)
-            - **Flat `std::fs::read_dir`** for mdoc discovery (`.mdoc` only); removed `jwalk` and `memchr` dependencies
-            - Scan stage drops from ~26s to well under a second on typical projects
-
-            #### 🧹 Removed prefix/suffix cut mechanism
-            - Cut parameters removed from scan config, API, UI and docs (SubFramePath stems already equal image stems)
-            - `matcher/cut_match.rs` renamed to `matcher/image_match.rs`
-
-            #### 🌊 Progressive per-frame preview loading
-            - Frontend loads frames with concurrent per-frame GETs (12-way) instead of a group-wide `warm` barrier; thumbnails appear progressively
-            - `warm` remains as an optional API endpoint; its response/log now distinguishes `rendered` vs `cached`
-
-            #### 📝 Cleanups
-            - Removed per-frame `mrc_mtime` stat during mdoc parsing and the unused field
+            #### 🔄 Refresh Cache button
+            - New **Refresh Cache** button in the toolbar: clears the browser preview cache (in-memory store + IndexedDB `TsSvCache`) and re-fetches every preview from the backend via concurrent per-frame GETs
 
           files: ${{ env.TARBALL }}
