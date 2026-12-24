@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document describes the caching architecture for preview images, MDOC files, and application state in the CryoET Tilt Series Curator (v1.2.1).
+This document describes the caching architecture for preview images, MDOC files, and application state in the CryoET Tilt Series Curator (v1.2.2).
 
 Preview images are encoded as **lossless WebP** by default (PNG remains available via `?format=png`). All caches are keyed by format so WebP and PNG entries never collide.
 
@@ -77,7 +77,7 @@ async function loadTiltSeriesPreviews(
 ): Promise<{ success: number; failed: number }>
 ```
 
-1. The gallery calls `loadTiltSeriesPreviews` for each tilt series sequentially whenever the loaded tilt series or the binning factor changes (`gallery.tsx` effect). There is no viewport lazy-loading and no manual Cache/Clear button.
+1. The gallery calls `loadTiltSeriesPreviews` for each tilt series sequentially whenever the loaded tilt series or the binning factor changes (`gallery.tsx` effect). There is no viewport lazy-loading; the **Refresh Cache** button calls `clearCache()` and then re-runs `loadTiltSeriesPreviews` for all loaded tilt series.
 2. Frames already in the browser cache (memory or IndexedDB, matched by `mrcPath` since MRC sources are immutable) are served locally with no request.
 3. Missing frames are fetched with concurrent per-frame GETs (`CONCURRENCY = 12`). There is no group-wide `warm` barrier: the backend already renders frames in its background pool as the scan discovers them, and each GET waits only for its own frame's job. Previews are published into the shared store as each blob arrives, so thumbnails render progressively within a tilt series.
 4. IndexedDB reads and writes are batched: one readonly transaction per tilt series before fetching, one readwrite transaction for all newly downloaded frames afterwards.

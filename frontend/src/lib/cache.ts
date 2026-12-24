@@ -247,6 +247,34 @@ function rememberInMemory(
   });
 }
 
+/** Clear all cached previews (memory + IndexedDB) and reset the preview store. */
+export async function clearCache(): Promise<void> {
+  memoryCache.clear();
+  for (const entry of previews.values()) {
+    if (entry.status === "ready") URL.revokeObjectURL(entry.url);
+  }
+  previews.clear();
+  notifyPreviewListeners();
+
+  const database = await initDB();
+  if (!database) return;
+  await withTimeout(
+    new Promise<void>((resolve) => {
+      try {
+        const tx = database.transaction([STORE_NAME], "readwrite");
+        tx.objectStore(STORE_NAME).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    }),
+    3000,
+    undefined as void,
+  );
+}
+
 // ── Tilt-series preview load ───────────────────────────────────
 
 /**
