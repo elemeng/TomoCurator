@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::mdoc::parser::parse_mdoc_file;
 use crate::mdoc::writer::{create_timestamped_backup, write_mdoc_with_selections};
-use crate::matcher::cut_match::ImageMatcher;
+use crate::matcher::cut_match::{CutParams, ImageMatcher};
 use crate::models::types::{
     BatchSaveRequest, BatchSaveResponse, BackupDeleteResponse, DeleteAllRequest,
     SaveAllRequest, SaveAllResponse, ScanConfig, TiltSeries,
@@ -35,8 +35,12 @@ async fn scan_project(Json(config): Json<ScanConfig>) -> Result<Json<Value>, (ax
     // Build image matcher cache
     let mut matcher = ImageMatcher::new(
         &config.image_dir,
-        config.image_prefix_cut as usize,
-        config.image_suffix_cut as usize,
+        CutParams::from_i32(
+            config.mdoc_prefix_cut,
+            config.mdoc_suffix_cut,
+            config.image_prefix_cut,
+            config.image_suffix_cut,
+        ),
     );
     matcher.build_cache();
 
@@ -51,7 +55,10 @@ async fn scan_project(Json(config): Json<ScanConfig>) -> Result<Json<Value>, (ax
 
     let mut tilt_series: Vec<TiltSeries> = Vec::new();
 
-    let walker = walkdir::WalkDir::new(mdoc_dir).max_depth(10);
+    let walker = jwalk::WalkDir::new(mdoc_dir)
+        .max_depth(10)
+        .skip_hidden(false)
+        .sort(true);
     for entry in walker.into_iter().filter_map(|e| e.ok()) {
         if entry.file_type().is_file() {
             let path = entry.path();

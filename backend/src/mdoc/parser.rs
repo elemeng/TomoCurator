@@ -31,27 +31,16 @@ pub fn parse_mdoc_file(mdoc_path: &str, matcher: &ImageMatcher) -> Result<TiltSe
 
         angles.push(angle);
 
-        // Parse SubFramePath and match to image file
+        // Parse SubFramePath and match to image file via its cut stem
         let (mrc_path, matched, mrc_mtime) = block
             .get("SubFramePath")
             .map(|subframe_path| {
-                // Normalize path separators
-                let normalized = subframe_path.replace('\\', "/");
-                let filename = Path::new(&normalized)
+                let filename = Path::new(&subframe_path.replace('\\', "/"))
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
 
-                // Try to match via image matcher
-                let filename_no_ext = Path::new(&filename)
-                    .file_stem()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-
-                match matcher
-                    .match_filename(&filename_no_ext)
-                    .or_else(|| matcher.match_filename(&filename))
-                {
+                match matcher.match_subframe_path(subframe_path) {
                     Some(path) => {
                         let mtime = std::fs::metadata(&path)
                             .and_then(|m| m.modified())

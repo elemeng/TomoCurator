@@ -127,7 +127,7 @@ export function ScanDialog({ open, onOpenChange, onScan }: ScanDialogProps) {
     switch (field) {
       case 'mdoc_dir': return 'MDOC Directory';
       case 'image_dir': return 'Image Directory';
-      case 'png_dir': return 'PNG Output Directory';
+      case 'png_dir': return 'Preview Output Directory';
     }
   };
 
@@ -180,7 +180,7 @@ export function ScanDialog({ open, onOpenChange, onScan }: ScanDialogProps) {
 
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label htmlFor="mdoc_prefix_cut">MDOC Prefix Cut</Label>
+                <Label htmlFor="mdoc_prefix_cut">SubFramePath Prefix Cut</Label>
                 <Input
                   id="mdoc_prefix_cut"
                   type="number"
@@ -189,7 +189,7 @@ export function ScanDialog({ open, onOpenChange, onScan }: ScanDialogProps) {
                 />
               </div>
               <div className="grid gap-2">
-                <Label htmlFor="mdoc_suffix_cut">MDOC Suffix Cut</Label>
+                <Label htmlFor="mdoc_suffix_cut">SubFramePath Suffix Cut</Label>
                 <Input
                   id="mdoc_suffix_cut"
                   type="number"
@@ -201,7 +201,7 @@ export function ScanDialog({ open, onOpenChange, onScan }: ScanDialogProps) {
 
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label htmlFor="image_prefix_cut">Image Prefix Cut</Label>
+                <Label htmlFor="image_prefix_cut">Image Name Prefix Cut</Label>
                 <Input
                   id="image_prefix_cut"
                   type="number"
@@ -210,7 +210,7 @@ export function ScanDialog({ open, onOpenChange, onScan }: ScanDialogProps) {
                 />
               </div>
               <div className="grid gap-2">
-                <Label htmlFor="image_suffix_cut">Image Suffix Cut</Label>
+                <Label htmlFor="image_suffix_cut">Image Name Suffix Cut</Label>
                 <Input
                   id="image_suffix_cut"
                   type="number"
@@ -219,6 +219,11 @@ export function ScanDialog({ open, onOpenChange, onScan }: ScanDialogProps) {
                 />
               </div>
             </div>
+
+            <p className="text-xs text-muted-foreground">
+              Cuts trim the SubFramePath filename stem (no extension) and each image
+              filename stem before matching. Leave at 0 for automatic matching.
+            </p>
           </div>
 
           <DialogFooter>

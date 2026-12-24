@@ -105,11 +105,12 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 - **Tilt Series Curation** — Browse, inspect, and curate Cryo-ET tilt series interactively
 - **Frame-level Selection** — Select, invert, reset, and persist frame selections per tilt series
 - **Batch Operations** — Select all / clear all frames across multiple tilt series at once
-- **Binning Control** — Adjust PNG preview binning (1x, 2x, 4x, 8x) from the toolbar
+- **Binning Control** — Adjust preview binning (1x, 2x, 4x, 8x) from the toolbar, with Lanczos-3 anti-aliased resampling
 - **Sorting** — Sort frames by tilt angle (ascending) or by acquisition time (DateTime from mdoc)
 - **Deleted Frame Recovery** — "Show Deleted" toggle reveals removed frames with a pink dashed outline; re-select and save to restore
-- **Image Matching** — Configurable prefix/suffix cuts for matching mdoc entries to image files by name
-- **High Performance** — LRU PNG caching (2GB), in-flight request deduplication, efficient MRC→PNG pipeline
+- **Image Matching** — Automatic extension-agnostic matching from each mdoc SubFramePath filename stem (extension stripped) to image filenames in the chosen directory, with optional prefix/suffix cuts on the SubFramePath stem and image filename stem. Zero cuts means fully automatic matching.
+- **Single-Slice MRC** — Only single-slice MRC files (`nz = 1`) are accepted; multi-slice volumes are rejected with a clear error message
+- **High Performance** — Lossless WebP previews (PNG still available), LRU preview caching (2GB), in-flight request deduplication, parallel SIMD image pipeline, parallel directory scanning (jwalk), parallel SIMD substring matching (memchr + rayon), HTTP compression (gzip/brotli), immutable static asset caching
 - **MRC Support** — Reads MRC mode 0/1/2/6/12 (Int8, Int16, Float32, Uint16, Float16) and TIFF files
 - **Automatic Backups** — Timestamped `.mdoc.{timestamp}.bak` files on every destructive operation
 - **Self-contained** — No Rust, Deno, Node.js, or Python required at runtime
@@ -127,9 +128,9 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 | POST | `/api/mdoc/delete-all` | Delete mdoc files (with timestamped backup) |
 | POST | `/api/mdoc/batch-save` | Save frame selections for a single mdoc |
 | POST | `/api/mdoc/backup-delete` | Backup and delete a single mdoc |
-| GET | `/api/preview/{ts_id}/{frame_id}?bin=8` | Get PNG preview of a frame |
-| GET | `/api/preview/{ts_id}/frame-mtimes?bin=8` | Get disk mtimes for all frames |
-| GET | `/api/preview/capabilities` | PNG generation options |
+| GET | `/api/preview/{ts_id}/{frame_id}?bin=8&format=webp` | Get preview of a frame. `format=webp` (default) or `format=png` |
+| GET | `/api/preview/{ts_id}/frame-mtimes?bin=8&format=webp` | Get disk mtimes for all frames (format-aware) |
+| GET | `/api/preview/capabilities` | Preview generation options |
 | GET | `/api/files/user-home` | User home directory |
 | GET | `/api/files/list?path=/data` | List directory contents |
 | POST | `/api/files/save-config` | Save scan configuration |
@@ -147,7 +148,7 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 | Tool | Version | Purpose |
 |------|---------|---------|
 | **Deno** | 2.9+ | Frontend toolchain |
-| **Rust** | 1.80+ | Backend compiler |
+| **Rust** | 1.90+ | Backend compiler (edition 2024; `wide 1.8` requires 1.90) |
 
 ### Build release tarball
 
@@ -196,14 +197,14 @@ TomoCurator/
 │   ├── src/
 │   │   ├── routes/    # API endpoints (mdoc, preview, files, health)
 │   │   ├── mdoc/      # MDOC parsing & writing
-│   │   ├── image/     # Image processing (read, bin, contrast, encode)
+│   │   ├── image/     # Image processing (read, Lanczos-3 resize, SIMD contrast, WebP/PNG encode)
 │   │   ├── cache/     # LRU memory cache
-│   │   ├── matcher/   # File name matching with prefix/suffix cuts
+│   │   ├── matcher/   # SubFramePath → image matching (cut stems, memchr SIMD + rayon)
 │   │   ├── state/     # In-memory project state
 │   │   └── models/    # Shared types
 │   └── Cargo.toml
 ├── e2e/               # End-to-end test (Playwright)
-├── test/              # Test data (mdoc, mrc, png)
+├── test/              # Test data (mdoc, mrc)
 ├── docs/              # Documentation
 ├── scripts/           # Launcher scripts
 ├── build-release.sh   # Release tarball builder
@@ -214,15 +215,19 @@ TomoCurator/
 ### Image pipeline
 
 ```
-MRC/TIFF file → Array2<f32> → binning → autocontrast → PNG bytes
+MRC single slice (nz = 1) / TIFF
+  → Array2<f32>  (parallel row-band read; mrc SIMD conversion kernels)
+  → Lanczos-3 resize  (parallel, SIMD vertical pass)
+  → autocontrast  (parallel, f32x8 SIMD: normalize + gamma + quantize)
+  → WebP (lossless, default) / PNG (fast) bytes
 ```
 
-Operates entirely in **f32** precision. Source data is read in its native mode and converted to f32 at the read boundary.
+Operates entirely in **f32** precision. Source data is read in its native mode and converted to f32 at the read boundary. MRC files with `nz != 1` are rejected with a clear error instead of silently reading the first slice.
 
 ### Testing
 
 ```bash
-cd backend && cargo test              # Backend unit tests
+cd backend && cargo test              # Backend unit tests (matcher, reader, Lanczos-3, SIMD, encoders)
 deno run --allow-all e2e/scan-and-view.ts   # E2E test (Playwright)
 ./test.sh                             # Full release pipeline test
 ```

@@ -104,9 +104,12 @@ export async function listConfigs(): Promise<string[]> {
   return data.configs || [];
 }
 
-// ==================== Preview / PNG ====================
+// ==================== Preview ====================
 
-/** Fetch a PNG preview for a frame, returning the blob and its disk cache mtime. */
+/** Preferred preview image format (lossless WebP is much smaller/faster than PNG). */
+export const PREVIEW_FORMAT = "webp";
+
+/** Fetch a preview image for a frame, returning the blob and its disk cache mtime. */
 export async function fetchPng(
   tsId: string,
   zIndex: number,
@@ -115,16 +118,19 @@ export async function fetchPng(
   const response = await fetch(
     `${API_BASE}/api/preview/${
       encodeURIComponent(tsId)
-    }/${zIndex}?bin=${bin}`,
+    }/${zIndex}?bin=${bin}&format=${PREVIEW_FORMAT}`,
   );
-  if (!response.ok) throw new Error("Failed to fetch PNG");
+  if (!response.ok) {
+    const message = (await response.text()).trim();
+    throw new Error(message || `Failed to fetch preview (${response.status})`);
+  }
   const blob = await response.blob();
   const pngMtime = parseInt(response.headers.get("x-png-mtime") || "0", 10);
   return { blob, pngMtime };
 }
 
-/** Fetch current PNG disk mtimes for all frames of a tilt series.
- *  Returns a map of zIndex -> mtime (entries missing means no disk PNG yet). */
+/** Fetch current preview disk mtimes for all frames of a tilt series.
+ *  Returns a map of zIndex -> mtime (entries missing means no disk file yet). */
 export async function fetchMtimes(
   tsId: string,
   bin = 8,
@@ -132,9 +138,9 @@ export async function fetchMtimes(
   const response = await fetch(
     `${API_BASE}/api/preview/${
       encodeURIComponent(tsId)
-    }/frame-mtimes?bin=${bin}`,
+    }/frame-mtimes?bin=${bin}&format=${PREVIEW_FORMAT}`,
   );
-  if (!response.ok) throw new Error("Failed to fetch PNG mtimes");
+  if (!response.ok) throw new Error("Failed to fetch preview mtimes");
   const data = await response.json();
   if (!data || typeof data.mtimes !== 'object' || data.mtimes === null) {
     throw new Error("Invalid mtimes response format");

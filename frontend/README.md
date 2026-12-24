@@ -1,36 +1,36 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# TomoCurator Frontend
 
-## Getting Started
+Next.js 16 (App Router, static export) + React 19 + shadcn/ui + Tailwind CSS 4 frontend for **CryoET Tilt Series Curator**.
 
-First, run the development server:
+Run with **Deno** (see `../AGENTS.md`); `node` is not available in the project toolchain.
+
+## Development
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+# Backend API on port 8088 (see ../backend)
+cd ../backend && cargo run
+
+# Frontend dev server on port 3000, proxying API calls to the backend
+cd ../frontend
+NEXT_PUBLIC_API_BASE=http://localhost:8088 deno task dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Build
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+deno task build   # static export to out/
+```
 
-## Learn More
+In production the Rust backend serves `out/` and the API from a single port.
 
-To learn more about Next.js, take a look at the following resources:
+## Structure
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- `src/app/` — Next.js App Router layout and page
+- `src/components/gallery/` — gallery, tilt series cards, frame thumbnails, scan dialog, file browser, cache manager
+- `src/components/ui/` — shadcn/ui primitives
+- `src/lib/api.ts` — API client (preview format constant `PREVIEW_FORMAT = "webp"`)
+- `src/lib/cache.ts` — preview cache (memory LRU + IndexedDB, WebP)
+- `src/lib/store.tsx` — React context state, localStorage persistence
+- `src/lib/types.ts` — shared TypeScript types

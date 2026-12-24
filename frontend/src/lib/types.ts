@@ -33,7 +33,7 @@ export interface ScanConfig {
 /** Selection state: Map<mdocPath, Map<zIndex, boolean>> */
 export type SelectionState = Map<string, Map<number, boolean>>;
 
-/** PNG cache item */
+/** Preview cache item (WebP by default) */
 export interface PngCacheItem {
   data: Blob;
   timestamp: number;
