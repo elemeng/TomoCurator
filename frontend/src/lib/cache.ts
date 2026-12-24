@@ -1,5 +1,5 @@
 import type { TiltSeries } from "./types";
-import { fetchPng, warmPreviews } from "./api";
+import { fetchPng } from "./api";
 
 // Cache limits
 const MAX_MEMORY_CACHE = 2 * 1024 * 1024 * 1024; // 2GB
@@ -247,19 +247,19 @@ function rememberInMemory(
   });
 }
 
-// ── Tilt-series preview warm + load ────────────────────────────
+// ── Tilt-series preview load ───────────────────────────────────
 
 /**
  * Load every preview of one tilt series, one tilt series at a time.
  *
- * 1. `POST /api/preview/{tsId}/warm` makes the backend render any missing
- *    previews in parallel (disk/memory hits are skipped) and returns
- *    per-frame disk mtimes plus per-frame render errors.
- * 2. Each frame is served from the browser cache when the stored mtime
- *    matches, otherwise fetched once from the backend and cached.
+ * There is no group-wide `warm` barrier: each frame is fetched with a
+ * concurrent GET (`CONCURRENCY = 12`). The backend already renders previews
+ * in its background pool as they are discovered during the scan, so each
+ * GET resolves the moment that single frame is ready — thumbnails appear
+ * progressively as blobs arrive.
  *
- * Frames are prefetched with bounded concurrency; the shared preview store
- * lets thumbnails render progressively as blobs arrive.
+ * Frames already in the memory/IndexedDB cache (same `mrcPath`, MRC sources
+ * are immutable) are served locally without a request.
  */
 export async function loadTiltSeriesPreviews(
   ts: TiltSeries,
@@ -283,34 +283,12 @@ export async function loadTiltSeriesPreviews(
   }
   if (frames.length === 0) return { success: 0, failed: 0 };
 
-  let warm;
-  try {
-    warm = await warmPreviews(ts.id, bin);
-  } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed to warm previews";
-    for (const frame of frames) {
-      setPreviewError(previewStoreKey(ts.id, frame.zIndex, bin), message);
-    }
-    return { success: 0, failed: frames.length };
-  }
-
-  const mtimes = new Map<number, number>();
-  for (const frame of warm.frames) mtimes.set(frame.zIndex, frame.mtime);
-
-  for (const err of warm.errors) {
-    setPreviewError(previewStoreKey(ts.id, err.zIndex, bin), err.error);
-  }
-
-  // Pre-compute storage keys and fetch the browser-cache state in ONE
+  // Pre-compute storage keys and read the browser-cache state in ONE
   // IndexedDB transaction per tilt series (not one per frame).
   const storageKeys = frames.map((frame) => cacheKey(ts.id, frame.zIndex, bin));
   const stored = await readStoredBatch(storageKeys);
 
-  type Pending = {
-    frame: TiltSeries["frames"][number];
-    storageKey: string;
-  };
-  const toFetch: Pending[] = [];
+  const toFetch: { frame: TiltSeries["frames"][number]; storageKey: string }[] = [];
 
   let done = 0;
   let success = 0;
@@ -321,19 +299,11 @@ export async function loadTiltSeriesPreviews(
     const frame = frames[i];
     const storageKey = storageKeys[i];
     const key = previewStoreKey(ts.id, frame.zIndex, bin);
-    const mtime = mtimes.get(frame.zIndex);
-
-    if (mtime === undefined) {
-      failed++;
-      done++;
-      onProgress?.(done, total);
-      continue;
-    }
 
     const mem = memoryCache.get(storageKey);
-    if (mem && mem.mrcPath === frame.mrcPath && mem.pngMtime === mtime) {
+    if (mem && mem.mrcPath === frame.mrcPath) {
       mem.timestamp = Date.now();
-      setPreviewReady(key, mem.data, mtime);
+      setPreviewReady(key, mem.data, mem.pngMtime);
       success++;
       done++;
       onProgress?.(done, total);
@@ -341,49 +311,46 @@ export async function loadTiltSeriesPreviews(
     }
 
     const entry = stored.get(storageKey);
-    if (
-      entry &&
-      entry.mrcPath === frame.mrcPath &&
-      entry.pngMtime === mtime
-    ) {
+    if (entry && entry.mrcPath === frame.mrcPath) {
       await evictIfNeeded(entry.blob.size);
-      rememberInMemory(storageKey, entry.blob, frame.mrcPath, mtime);
-      setPreviewReady(key, entry.blob, mtime);
+      rememberInMemory(storageKey, entry.blob, frame.mrcPath, entry.pngMtime);
+      setPreviewReady(key, entry.blob, entry.pngMtime);
       success++;
       done++;
       onProgress?.(done, total);
       continue;
     }
 
-    // Needs a network fetch from the backend (already warmed).
     toFetch.push({ frame, storageKey });
   }
 
-  // Fetch only the frames missing from the browser cache, with enough
-  // concurrency to use the network while the backend serves memory-cached
-  // bytes. Results are written back in one batched IndexedDB transaction.
-  const FETCH_CONCURRENCY = 8;
+  // Fetch missing frames concurrently. Each GET waits only for its own frame
+  // to finish rendering on the backend, so results arrive independently.
+  const CONCURRENCY = 12;
   let next = 0;
 
   async function fetchWorker() {
     while (next < toFetch.length) {
       const { frame, storageKey } = toFetch[next++];
       const key = previewStoreKey(ts.id, frame.zIndex, bin);
-      const mtime = mtimes.get(frame.zIndex)!;
       try {
         const result = await fetchPng(ts.id, frame.zIndex, bin);
-        const effectiveMtime = result.pngMtime || mtime;
         await evictIfNeeded(result.blob.size);
-        rememberInMemory(storageKey, result.blob, frame.mrcPath, effectiveMtime);
+        rememberInMemory(
+          storageKey,
+          result.blob,
+          frame.mrcPath,
+          result.pngMtime,
+        );
         pendingWrites.push({
           key: storageKey,
           value: {
             blob: result.blob,
             mrcPath: frame.mrcPath,
-            pngMtime: effectiveMtime,
+            pngMtime: result.pngMtime,
           },
         });
-        setPreviewReady(key, result.blob, mtime);
+        setPreviewReady(key, result.blob, result.pngMtime);
         success++;
       } catch (e) {
         const message = e instanceof Error ? e.message : "Failed to load preview";
@@ -396,7 +363,7 @@ export async function loadTiltSeriesPreviews(
   }
 
   await Promise.all(
-    Array.from({ length: FETCH_CONCURRENCY }, () => fetchWorker()),
+    Array.from({ length: CONCURRENCY }, () => fetchWorker()),
   );
   await writeStoredBatch(pendingWrites);
   return { success, failed };

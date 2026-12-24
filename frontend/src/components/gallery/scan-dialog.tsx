@@ -50,10 +50,6 @@ const DEFAULTS: ScanConfig = {
   mdoc_dir: '',
   image_dir: '',
   png_dir: '',
-  mdoc_prefix_cut: 0,
-  mdoc_suffix_cut: 0,
-  image_prefix_cut: 0,
-  image_suffix_cut: 0,
 };
 
 export function ScanDialog({ open, onOpenChange, onScan }: ScanDialogProps) {
@@ -181,52 +177,6 @@ export function ScanDialog({ open, onOpenChange, onScan }: ScanDialogProps) {
               </div>
             ))}
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="grid gap-2">
-                <Label htmlFor="mdoc_prefix_cut">SubFramePath Prefix Cut</Label>
-                <Input
-                  id="mdoc_prefix_cut"
-                  type="number"
-                  value={config.mdoc_prefix_cut ?? 0}
-                  onChange={(e) => updateField('mdoc_prefix_cut', parseInt(e.target.value) || 0)}
-                />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="mdoc_suffix_cut">SubFramePath Suffix Cut</Label>
-                <Input
-                  id="mdoc_suffix_cut"
-                  type="number"
-                  value={config.mdoc_suffix_cut ?? 0}
-                  onChange={(e) => updateField('mdoc_suffix_cut', parseInt(e.target.value) || 0)}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div className="grid gap-2">
-                <Label htmlFor="image_prefix_cut">Image Name Prefix Cut</Label>
-                <Input
-                  id="image_prefix_cut"
-                  type="number"
-                  value={config.image_prefix_cut ?? 0}
-                  onChange={(e) => updateField('image_prefix_cut', parseInt(e.target.value) || 0)}
-                />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="image_suffix_cut">Image Name Suffix Cut</Label>
-                <Input
-                  id="image_suffix_cut"
-                  type="number"
-                  value={config.image_suffix_cut ?? 0}
-                  onChange={(e) => updateField('image_suffix_cut', parseInt(e.target.value) || 0)}
-                />
-              </div>
-            </div>
-
-            <p className="text-xs text-muted-foreground">
-              Cuts trim the SubFramePath filename stem (no extension) and each image
-              filename stem before matching. Leave at 0 for automatic matching.
-            </p>
           </div>
 
           <DialogFooter>

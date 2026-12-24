@@ -58,7 +58,7 @@
 
 - `src/routes/` — Axum endpoints (`mdoc`, `preview`, `files`, `health`)
 - `src/image/` — `reader.rs` (single-slice MRC/TIFF, parallel row bands), `binning.rs` (Lanczos-3 resize), `contrast.rs` (f32x8 SIMD autocontrast), `encoder.rs` (WebP lossless / PNG fast)
-- `src/matcher/cut_match.rs` — SubFramePath stem → image stem matching (memchr SIMD + rayon)
+- `src/matcher/image_match.rs` — SubFramePath stem → `image_dir/<stem>.mrc` direct path resolution
 - `src/cache/lru.rs` — LRU preview cache keyed by `(ts_id, frame, bin, format)`
 - `src/mdoc/` — SerialEM mdoc parser and writer (with timestamped backups)
 - `src/state/project_state.rs` — in-memory scan state
@@ -67,5 +67,4 @@
 
 - MRC files must be **single-slice** (`nz == 1`); `read_image` rejects multi-slice volumes with a clear error.
 - Preview queries take `?bin=1|2|4|8&format=webp|png` (default `webp`, lossless).
-- Image matching cuts apply to the **SubFramePath filename stem** (extension stripped), not the mdoc filename.
-- Directory scans use `jwalk`; image matching uses `memchr` and `rayon`.
+- Mdoc scans use `std::fs::read_dir` (flat, `.mdoc` only); image lookup builds `image_dir/<SubFramePath stem>.mrc` directly (no image directory scan, no prefix/suffix cuts).

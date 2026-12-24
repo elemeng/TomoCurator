@@ -58,9 +58,19 @@ pub fn job_key(ts_id: &str, frame_id: i32, bin: i32, format: ImageFormat) -> Str
     format!("{ts_id}_{frame_id}_bin{bin}_{}", format.extension())
 }
 
-/// Result of a render job: the disk mtime of the written preview file (if the
-/// disk cache is configured and the write succeeded).
-pub type JobResult = Result<Option<u64>, String>;
+/// Outcome of a render job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobOutcome {
+    /// Disk mtime of the preview file (when the disk cache is configured and
+    /// the write/read succeeded).
+    pub mtime: Option<u64>,
+    /// True when an existing on-disk preview was reused instead of rendering
+    /// the MRC again.
+    pub cached: bool,
+}
+
+/// Result of a render job: outcome or error message.
+pub type JobResult = Result<JobOutcome, String>;
 
 #[derive(Debug, Clone)]
 enum JobStatus {
@@ -295,7 +305,10 @@ pub fn render_job(job: &RenderJob) -> JobResult {
                 data,
                 disk_mtime,
             );
-            return Ok(disk_mtime);
+            return Ok(JobOutcome {
+                mtime: disk_mtime,
+                cached: true,
+            });
         }
     }
 
@@ -338,7 +351,10 @@ pub fn render_job(job: &RenderJob) -> JobResult {
         );
     }
 
-    Ok(disk_mtime)
+    Ok(JobOutcome {
+        mtime: disk_mtime,
+        cached: false,
+    })
 }
 
 #[cfg(test)]

@@ -120,10 +120,11 @@ async fn get_preview(
             format,
             png_dir: png_dir.clone(),
         };
-        let disk_mtime = tokio::task::spawn_blocking(move || render::wait(job))
+        let outcome = tokio::task::spawn_blocking(move || render::wait(job))
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("task error: {e}")))?
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let disk_mtime = outcome.mtime;
 
         // Read back the freshly cached bytes (just written by the renderer).
         let data = {
@@ -167,7 +168,10 @@ struct WarmError {
 #[derive(Serialize)]
 struct WarmResponse {
     frames: Vec<WarmFrame>,
+    /// Frames newly rendered (not already on disk).
     rendered: usize,
+    /// Frames whose preview already existed on disk and was reused.
+    cached: usize,
     total: usize,
     errors: Vec<WarmError>,
 }
@@ -226,22 +230,21 @@ async fn warm_previews(
     let mut frames_out = Vec::new();
     let mut errors = Vec::new();
     let mut rendered = 0;
+    let mut cached = 0;
 
     for frame in &frames {
         let key = render::job_key(&ts_id, frame.z_index, bin, format);
         match results.get(&key) {
-            Some(Ok(Some(mtime))) => {
-                rendered += 1;
-                frames_out.push(WarmFrame {
-                    z_index: frame.z_index,
-                    mtime: *mtime,
+            Some(Ok(outcome)) => {
+                if outcome.cached {
+                    cached += 1;
+                } else {
+                    rendered += 1;
+                }
+                let mtime = outcome.mtime.unwrap_or_else(|| {
+                    // Rendered only in memory (no disk cache configured).
+                    result_mtime_from_cache(&ts_id, frame.z_index, bin, format).unwrap_or(0)
                 });
-            }
-            Some(Ok(None)) => {
-                rendered += 1;
-                // Rendered only in memory (no disk cache configured).
-                let mtime = result_mtime_from_cache(&ts_id, frame.z_index, bin, format)
-                    .unwrap_or(0);
                 frames_out.push(WarmFrame {
                     z_index: frame.z_index,
                     mtime,
@@ -259,9 +262,10 @@ async fn warm_previews(
     }
 
     tracing::info!(
-        "warm {}: {} ok / {} total ({} errors)",
+        "warm {}: rendered={} cached={} total={} errors={}",
         ts_id,
         rendered,
+        cached,
         total,
         errors.len()
     );
@@ -269,6 +273,7 @@ async fn warm_previews(
     Ok(Json(WarmResponse {
         frames: frames_out,
         rendered,
+        cached,
         total,
         errors,
     }))
