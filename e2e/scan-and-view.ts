@@ -1,16 +1,15 @@
-#!/usr/bin/env -S deno run --allow-all --unstable-detect-cjs --unsafe-proto --node-modules-dir=auto
+#!/usr/bin/env bun
 // E2E test: scan test project, verify existing mrc frames show WebP preview thumbnails
-import { chromium } from "npm:playwright@1.61";
-import { delay } from "jsr:@std/async@1/delay";
+import { chromium } from "playwright";
 
-const PROJECT_ROOT = import.meta.dirname
-  ? new URL("..", import.meta.url).pathname
-  : ".";
+const PROJECT_ROOT = import.meta.dir ? `${import.meta.dir}/..` : "..";
 const TEST_MDOC = `${PROJECT_ROOT}/test/mdoc`;
 const TEST_MRC = `${PROJECT_ROOT}/test/mrc`;
 const BACKEND_PORT = 8099;
 const FRONTEND_PORT = 3099;
 const BACKEND_BIN = `${PROJECT_ROOT}/backend/target/release/ts-sv-backend`;
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function waitForServer(url: string, maxSec = 30): Promise<void> {
   for (let i = 0; i < maxSec; i++) {
@@ -25,50 +24,54 @@ async function waitForServer(url: string, maxSec = 30): Promise<void> {
   throw new Error(`Server at ${url} not ready after ${maxSec}s`);
 }
 
+async function run(command: string[], options: {
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+}): Promise<number> {
+  const proc = Bun.spawn(command, {
+    cwd: options.cwd ?? PROJECT_ROOT,
+    env: { ...process.env, ...options.env },
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  return await proc.exited;
+}
+
 async function main() {
   console.log("[e2e] E2E Test: Scan & View MRC Thumbnails");
 
   // 1. Ensure backend is built
-  try {
-    await Deno.stat(BACKEND_BIN);
-  } catch {
+  if (!(await Bun.file(BACKEND_BIN).exists())) {
     console.log("[e2e] Building backend...");
-    const build = new Deno.Command("cargo", {
-      args: ["build", "--release"],
+    const code = await run(["cargo", "build", "--release"], {
       cwd: `${PROJECT_ROOT}/backend`,
-      stdout: "inherit",
-      stderr: "inherit",
     });
-    const out = await build.output();
-    if (!out.success) throw new Error("Backend build failed");
+    if (code !== 0) throw new Error("Backend build failed");
   }
 
   // 2. Start backend (no stdout reading to avoid lock issues)
   console.log(`[e2e] Starting backend on port ${BACKEND_PORT}...`);
-  const be = new Deno.Command(BACKEND_BIN, {
-    env: { PORT: String(BACKEND_PORT), FRONTEND_DIR: "" },
-    stdout: "null",
+  const be = Bun.spawn([BACKEND_BIN], {
+    env: { ...process.env, PORT: String(BACKEND_PORT), FRONTEND_DIR: "" },
+    stdout: "ignore",
     stderr: "inherit",
-  }).spawn();
+  });
   await waitForServer(`http://localhost:${BACKEND_PORT}/health`);
   console.log("[e2e] ✅ Backend ready");
 
   // 3. Build frontend
   console.log("[e2e] Building frontend...");
-  const buildFe = new Deno.Command("deno", {
-    args: ["task", "build"],
+  const buildCode = await run(["bun", "run", "build"], {
     cwd: `${PROJECT_ROOT}/frontend`,
     env: { NEXT_PUBLIC_API_BASE: `http://localhost:${BACKEND_PORT}` },
-    stdout: "inherit",
-    stderr: "inherit",
   });
-  const buildOut = await buildFe.output();
-  if (!buildOut.success) throw new Error("Frontend build failed");
+  if (buildCode !== 0) throw new Error("Frontend build failed");
 
   // 4. Start frontend (python http.server)
   console.log(`[e2e] Starting frontend on port ${FRONTEND_PORT}...`);
-  const fe = new Deno.Command("python3", {
-    args: [
+  const fe = Bun.spawn(
+    [
+      "python3",
       "-m",
       "http.server",
       String(FRONTEND_PORT),
@@ -77,9 +80,8 @@ async function main() {
       "--bind",
       "0.0.0.0",
     ],
-    stdout: "null",
-    stderr: "inherit",
-  }).spawn();
+    { stdout: "ignore", stderr: "inherit" },
+  );
   await waitForServer(`http://localhost:${FRONTEND_PORT}`);
   console.log("[e2e] ✅ Frontend ready");
 

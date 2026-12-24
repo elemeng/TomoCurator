@@ -16,7 +16,7 @@ Point your browser at it, scan a project directory, and start curating.
 
 Download `TomoCurator-*.tar.gz` from the [releases page](https://github.com/elemeng/TomoCurator/releases).
 
-No Rust, Deno, or any other toolchain is required — the tarball is fully self-contained.
+No Rust, Bun, Node.js, or any other toolchain is required — the tarball is fully self-contained.
 The backend binary is **statically linked with musl** — it runs on **any Linux distribution** regardless of glibc version.
 
 ### 2. Unpack on the machine where your data lives
@@ -113,7 +113,7 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 - **High Performance** — Lossless WebP previews (PNG still available), LRU preview caching (2GB), in-flight request deduplication, parallel SIMD image pipeline, parallel directory scanning (jwalk), parallel SIMD substring matching (memchr + rayon), HTTP compression (gzip/brotli), immutable static asset caching
 - **MRC Support** — Reads MRC mode 0/1/2/6/12 (Int8, Int16, Float32, Uint16, Float16) and TIFF files
 - **Automatic Backups** — Timestamped `.mdoc.{timestamp}.bak` files on every destructive operation
-- **Self-contained** — No Rust, Deno, Node.js, or Python required at runtime
+- **Self-contained** — No Rust, Bun, Node.js, or Python required at runtime
 
 ---
 
@@ -147,7 +147,7 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 
 | Tool | Version | Purpose |
 |------|---------|---------|
-| **Deno** | 2.9+ | Frontend toolchain |
+| **Bun** | 1.3+ | Frontend runtime & package manager (with `bun install` / `bun run build`) |
 | **Rust** | 1.90+ | Backend compiler (edition 2024; `wide 1.8` requires 1.90) |
 
 ### Build release tarball
@@ -171,7 +171,7 @@ The backend is built with `x86_64-unknown-linux-musl` target, producing a **full
 cd backend && cargo run
 
 # Terminal 2: Frontend dev server (port 3000, proxying API to backend)
-cd frontend && NEXT_PUBLIC_API_BASE=http://localhost:8088 deno task dev
+cd frontend && bun install && NEXT_PUBLIC_API_BASE=http://localhost:8088 bun run dev
 ```
 
 Open http://localhost:3000 (Next.js dev server with hot reload).
@@ -228,7 +228,8 @@ Operates entirely in **f32** precision. Source data is read in its native mode a
 
 ```bash
 cd backend && cargo test              # Backend unit tests (matcher, reader, Lanczos-3, SIMD, encoders)
-deno run --allow-all e2e/scan-and-view.ts   # E2E test (Playwright)
+bun install && bunx playwright install chromium   # one-time browser install for E2E
+bun run e2e/scan-and-view.ts          # E2E test (Playwright)
 ./test.sh                             # Full release pipeline test
 ```
 

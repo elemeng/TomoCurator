@@ -22,7 +22,7 @@ RELEASE_DIR="/tmp/TomoCurator-release"
 RELEASE_NAME="TomoCurator-$(date +%Y%m%d_%H%M%S)"
 
 # Add common tool locations to PATH
-export PATH="$HOME/.deno/bin:$HOME/.cargo/bin:$PATH"
+export PATH="$HOME/.bun/bin:$HOME/.cargo/bin:$PATH"
 
 MUSL_TARGET="x86_64-unknown-linux-musl"
 
@@ -49,16 +49,9 @@ else
     warn "  musl-gcc not found. Trying system gcc (may produce dynamically linked binary)."
     warn "  For fully static linking, install: sudo apt install musl-tools  (or equivalent)"
 fi
-if ! command -v deno &>/dev/null; then
-    warn "Deno not found. Trying npm/npx fallback..."
-    if ! command -v npx &>/dev/null && ! command -v node &>/dev/null; then
-        error "Neither Deno nor Node.js found. Install one."
-        exit 1
-    fi
-    USE_DENO=false
-    info "  Using npm/npx for frontend build"
-else
-    USE_DENO=true
+if ! command -v bun &>/dev/null; then
+    error "Bun not found. Install from https://bun.sh (curl -fsSL https://bun.sh/install | bash)."
+    exit 1
 fi
 
 # Clean and prepare release directory
@@ -92,11 +85,11 @@ if [ -n "$API_BASE" ]; then
     export NEXT_PUBLIC_API_BASE="$API_BASE"
 fi
 
-if [ "$USE_DENO" = true ]; then
-    deno task build 2>&1
-else
-    npx next build 2>&1
+if [ ! -d node_modules ]; then
+    info "  Installing frontend dependencies with bun..."
+    bun install --frozen-lockfile 2>&1
 fi
+bun run build 2>&1
 # Copy the static export output
 if [ -d "out" ]; then
     cp -r out/* "$RELEASE_DIR/frontend/"

@@ -2,7 +2,7 @@
 
 Next.js 16 (App Router, static export) + React 19 + shadcn/ui + Tailwind CSS 4 frontend for **CryoET Tilt Series Curator**.
 
-Run with **Deno** (see `../AGENTS.md`); `node` is not available in the project toolchain.
+Run with **Bun** (see `../AGENTS.md`). Dependencies are declared in `package.json` and pinned in `bun.lock`; run `bun install` to restore `node_modules`.
 
 ## Development
 
@@ -12,7 +12,8 @@ cd ../backend && cargo run
 
 # Frontend dev server on port 3000, proxying API calls to the backend
 cd ../frontend
-NEXT_PUBLIC_API_BASE=http://localhost:8088 deno task dev
+bun install
+NEXT_PUBLIC_API_BASE=http://localhost:8088 bun run dev
 ```
 
 Open http://localhost:3000.
@@ -20,7 +21,8 @@ Open http://localhost:3000.
 ## Build
 
 ```bash
-deno task build   # static export to out/
+bun install
+bun run build   # static export to out/
 ```
 
 In production the Rust backend serves `out/` and the API from a single port.
