@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
 
 use axum::{
     extract::Path as AxumPath,
@@ -9,26 +7,11 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::sync::oneshot;
 
-use crate::cache::lru::PngCache;
-use crate::image::contrast::autocontrast_minmax;
-use crate::image::encoder::{
-    ImageFormat, cache_disk_path, encode_image, save_encoded,
-};
-use crate::image::reader::read_image;
+use crate::image::encoder::{ImageFormat, cache_disk_path};
+use crate::models::types::Frame;
+use crate::render::{self, PREVIEW_CACHE, RenderJob};
 use crate::state::project_state::PROJECT_STATE;
-
-type InFlightTask = oneshot::Receiver<(Vec<u8>, Option<u64>)>;
-
-/// Global preview cache (keyed by ts_id, frame, bin, format).
-static PREVIEW_CACHE: LazyLock<Mutex<PngCache>> =
-    LazyLock::new(|| Mutex::new(PngCache::new(2048)));
-
-/// In-flight task deduplication.
-static INFLIGHT: LazyLock<Mutex<HashMap<String, InFlightTask>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Deserialize)]
 pub struct PreviewParams {
@@ -39,9 +22,8 @@ pub struct PreviewParams {
 
 pub fn router() -> axum::Router {
     axum::Router::new()
+        .route("/{ts_id}/warm", axum::routing::post(warm_previews))
         .route("/{ts_id}/{frame_id}", axum::routing::get(get_preview))
-        .route("/{ts_id}/frame-mtimes", axum::routing::get(get_mtimes))
-        .route("/capabilities", axum::routing::get(get_capabilities))
 }
 
 /// Read the mtime of a file on disk, if it exists.
@@ -51,9 +33,14 @@ fn file_mtime(p: &std::path::Path) -> Option<u64> {
         .map(|d| d.as_secs())
 }
 
-/// Build the downstream cache key for in-flight deduplication.
-fn task_key(ts_id: &str, frame_id: i32, bin: i32, format: ImageFormat) -> String {
-    format!("{ts_id}_{frame_id}_bin{bin}_{}", format.extension())
+fn validate_params(bin: i32) -> Result<(), (StatusCode, String)> {
+    if ![1, 2, 4, 8].contains(&bin) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "bin must be 1, 2, 4, or 8".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 async fn get_preview(
@@ -62,15 +49,7 @@ async fn get_preview(
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     let bin = params.bin.unwrap_or(8);
     let format = ImageFormat::from_query(params.format.as_deref());
-
-    if ![1, 2, 4, 8].contains(&bin) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "bin must be 1, 2, 4, or 8".to_string(),
-        ));
-    }
-
-    let task_key = task_key(&ts_id, frame_id, bin, format);
+    validate_params(bin)?;
 
     // 1. Hot memory cache.
     {
@@ -81,11 +60,10 @@ async fn get_preview(
             )
         })?;
         if let Some(entry) = cache.get(&ts_id, frame_id, bin, format.extension()) {
-            return Ok(build_response(
-                entry.data.clone(),
-                entry.mtime,
-                format,
-            ));
+            let data = entry.data.clone();
+            let mtime = entry.mtime;
+            drop(cache);
+            return Ok(build_response(data, mtime, format));
         }
     }
 
@@ -100,142 +78,212 @@ async fn get_preview(
         let disk_path = cache_disk_path(dir, &ts_id, frame_id, bin, format);
         if let Ok(data) = std::fs::read(&disk_path) {
             let mtime = file_mtime(&disk_path);
+            {
+                let mut cache = PREVIEW_CACHE.lock().map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("cache lock error: {e}"),
+                    )
+                })?;
+                cache.put(
+                    &ts_id,
+                    frame_id,
+                    bin,
+                    format.extension(),
+                    data.clone(),
+                    mtime,
+                );
+            }
+            return Ok(build_response(data, mtime, format));
+        }
+    }
+
+    // 3. Not cached yet: join the background render queue and wait for the
+    //    result (the renderer itself runs at full speed independently).
+    let ts = PROJECT_STATE
+        .get_tilt_series(&ts_id)
+        .await
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("tilt series not found: {ts_id}")))?;
+
+    let frame = ts
+        .frames
+        .iter()
+        .find(|f| f.z_index == frame_id)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("frame not found: {frame_id}")))?;
+
+    if frame.mrc_path.starts_with('/') {
+        let job = RenderJob {
+            ts_id: ts_id.clone(),
+            frame_id,
+            mrc_path: frame.mrc_path.clone(),
+            bin,
+            format,
+            png_dir: png_dir.clone(),
+        };
+        let disk_mtime = tokio::task::spawn_blocking(move || render::wait(job))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("task error: {e}")))?
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+        // Read back the freshly cached bytes (just written by the renderer).
+        let data = {
             let mut cache = PREVIEW_CACHE.lock().map_err(|e| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("cache lock error: {e}"),
                 )
             })?;
-            cache.put(
-                &ts_id,
-                frame_id,
-                bin,
-                format.extension(),
-                data.clone(),
-                mtime,
-            );
-            return Ok(build_response(data, mtime, format));
-        }
+            cache
+                .get(&ts_id, frame_id, bin, format.extension())
+                .map(|entry| entry.data.clone())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "preview render finished but cache entry is missing".to_string(),
+                    )
+                })?
+        };
+
+        return Ok(build_response(data, disk_mtime, format));
     }
 
-    // 3. Deduplicate concurrent generation.
-    let existing_rx = {
-        let mut inflight = INFLIGHT.lock().map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("lock error: {e}"),
-            )
-        })?;
-        inflight.remove(&task_key)
-    };
-    if let Some(rx) = existing_rx {
-        let (data, mtime) = rx.await.map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "task cancelled".to_string(),
-            )
-        })?;
-        return Ok(build_response(data, mtime, format));
-    }
-
-    let (tx, rx) = oneshot::channel();
-    {
-        let mut inflight = INFLIGHT.lock().map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("lock error: {e}"),
-            )
-        })?;
-        inflight.insert(task_key.clone(), rx);
-    }
-
-    // 4. Generate outside the async runtime: one MRC slice, bin, contrast,
-    //    encode once.
-    let result = {
-        let ts = PROJECT_STATE
-            .get_tilt_series(&ts_id)
-            .await
-            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("tilt series not found: {ts_id}")))?;
-
-        let frame = ts
-            .frames
-            .iter()
-            .find(|f| f.z_index == frame_id)
-            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("frame not found: {frame_id}")))?;
-
-        let mrc_path = frame.mrc_path.clone();
-        let ts_id_clone = ts_id.clone();
-
-        tokio::task::spawn_blocking(move || {
-            generate_preview(
-                &mrc_path,
-                &ts_id_clone,
-                frame_id,
-                bin,
-                format,
-                png_dir.as_deref(),
-            )
-        })
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("task error: {e}")))?
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
-    };
-
-    {
-        let mut inflight = INFLIGHT.lock().map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("lock error: {e}"),
-            )
-        })?;
-        inflight.remove(&task_key);
-    }
-
-    let (data, disk_mtime) = result;
-    let _ = tx.send((data.clone(), disk_mtime));
-    Ok(build_response(data, disk_mtime, format))
+    Ok(build_response(Vec::new(), None, format))
 }
 
 #[derive(Serialize)]
-struct MtimesResponse {
-    mtimes: HashMap<i32, u64>,
+#[serde(rename_all = "camelCase")]
+struct WarmFrame {
+    z_index: i32,
+    mtime: u64,
 }
 
-/// Return the disk mtime for every frame of a tilt series without generating
-/// or transmitting preview data.
-async fn get_mtimes(
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WarmError {
+    z_index: i32,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct WarmResponse {
+    frames: Vec<WarmFrame>,
+    rendered: usize,
+    total: usize,
+    errors: Vec<WarmError>,
+}
+
+/// Ensure every frame of a tilt series has a preview.
+///
+/// The actual rendering is performed by the background render pool (which is
+/// already fed during the scan); this endpoint just waits for the queued jobs
+/// for the requested `bin`/`format` to finish and reports per-frame mtimes and
+/// errors. Callers never block the renderer, and concurrent calls join the
+/// same jobs.
+async fn warm_previews(
     AxumPath(ts_id): AxumPath<String>,
     Query(params): Query<PreviewParams>,
-) -> Result<Json<MtimesResponse>, (StatusCode, String)> {
+) -> Result<Json<WarmResponse>, (StatusCode, String)> {
     let bin = params.bin.unwrap_or(8);
     let format = ImageFormat::from_query(params.format.as_deref());
-
-    if ![1, 2, 4, 8].contains(&bin) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "bin must be 1, 2, 4, or 8".to_string(),
-        ));
-    }
-
-    let png_dir = match PROJECT_STATE.config.read().await.as_ref() {
-        Some(cfg) => cfg.png_dir.clone(),
-        None => return Ok(Json(MtimesResponse { mtimes: HashMap::new() })),
-    };
+    validate_params(bin)?;
 
     let ts = PROJECT_STATE
         .get_tilt_series(&ts_id)
         .await
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("tilt series not found: {ts_id}")))?;
 
-    let mut mtimes = HashMap::with_capacity(ts.frames.len());
-    for frame in &ts.frames {
-        let disk_path = cache_disk_path(&png_dir, &ts_id, frame.z_index, bin, format);
-        if let Some(mtime) = file_mtime(&disk_path) {
-            mtimes.insert(frame.z_index, mtime);
+    let png_dir = PROJECT_STATE
+        .config
+        .read()
+        .await
+        .as_ref()
+        .map(|cfg| cfg.png_dir.clone());
+
+    let frames: Vec<Frame> = ts
+        .frames
+        .iter()
+        .filter(|f| f.mrc_path.starts_with('/'))
+        .cloned()
+        .collect();
+    let total = ts.frames.len();
+
+    let jobs: Vec<RenderJob> = frames
+        .iter()
+        .map(|frame| RenderJob {
+            ts_id: ts_id.clone(),
+            frame_id: frame.z_index,
+            mrc_path: frame.mrc_path.clone(),
+            bin,
+            format,
+            png_dir: png_dir.clone(),
+        })
+        .collect();
+
+    let results = tokio::task::spawn_blocking(move || render::wait_all(jobs))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("task error: {e}")))?;
+
+    let mut frames_out = Vec::new();
+    let mut errors = Vec::new();
+    let mut rendered = 0;
+
+    for frame in &frames {
+        let key = render::job_key(&ts_id, frame.z_index, bin, format);
+        match results.get(&key) {
+            Some(Ok(Some(mtime))) => {
+                rendered += 1;
+                frames_out.push(WarmFrame {
+                    z_index: frame.z_index,
+                    mtime: *mtime,
+                });
+            }
+            Some(Ok(None)) => {
+                rendered += 1;
+                // Rendered only in memory (no disk cache configured).
+                let mtime = result_mtime_from_cache(&ts_id, frame.z_index, bin, format)
+                    .unwrap_or(0);
+                frames_out.push(WarmFrame {
+                    z_index: frame.z_index,
+                    mtime,
+                });
+            }
+            Some(Err(e)) => errors.push(WarmError {
+                z_index: frame.z_index,
+                error: e.clone(),
+            }),
+            None => errors.push(WarmError {
+                z_index: frame.z_index,
+                error: "preview job was not scheduled".to_string(),
+            }),
         }
     }
 
-    Ok(Json(MtimesResponse { mtimes }))
+    tracing::info!(
+        "warm {}: {} ok / {} total ({} errors)",
+        ts_id,
+        rendered,
+        total,
+        errors.len()
+    );
+
+    Ok(Json(WarmResponse {
+        frames: frames_out,
+        rendered,
+        total,
+        errors,
+    }))
+}
+
+fn result_mtime_from_cache(
+    ts_id: &str,
+    frame_id: i32,
+    bin: i32,
+    format: ImageFormat,
+) -> Option<u64> {
+    let mut cache = PREVIEW_CACHE.lock().ok()?;
+    cache
+        .get(ts_id, frame_id, bin, format.extension())
+        .and_then(|entry| entry.mtime)
 }
 
 /// Build a preview response with the requested content type and disk mtime.
@@ -259,61 +307,4 @@ fn build_response(
             .into_response(),
         None => ([(header::CONTENT_TYPE, ctype)], data).into_response(),
     }
-}
-
-fn generate_preview(
-    mrc_path: &str,
-    ts_id: &str,
-    frame_id: i32,
-    bin: i32,
-    format: ImageFormat,
-    png_dir: Option<&str>,
-) -> Result<(Vec<u8>, Option<u64>), String> {
-    // Read the single slice (one MRC slice per frame).
-    let img_f32 = read_image(mrc_path)?;
-
-    // Bin if needed.
-    let binned = if bin > 1 {
-        crate::image::binning::bin_ndarray(&img_f32, bin as usize)
-    } else {
-        img_f32
-    };
-
-    // Apply autocontrast.
-    let contrasted = autocontrast_minmax(&binned, 0.1, 99.9, 0.75, false);
-
-    // Encode once and reuse the bytes for both disk and memory caches.
-    let data = encode_image(&contrasted, format)?;
-
-    let disk_mtime = png_dir.and_then(|dir| {
-        let disk_path = cache_disk_path(dir, ts_id, frame_id, bin, format);
-        if save_encoded(&data, &disk_path).is_ok() {
-            file_mtime(&disk_path)
-        } else {
-            None
-        }
-    });
-
-    let mut cache = PREVIEW_CACHE
-        .lock()
-        .map_err(|e| format!("cache lock error: {e}"))?;
-    cache.put(
-        ts_id,
-        frame_id,
-        bin,
-        format.extension(),
-        data.clone(),
-        disk_mtime,
-    );
-
-    Ok((data, disk_mtime))
-}
-
-async fn get_capabilities() -> Json<Value> {
-    Json(json!({
-        "supported_bins": [1, 2, 4, 8],
-        "default_bin": 8,
-        "format": "webp",
-        "formats": ["webp", "png"]
-    }))
 }

@@ -11,8 +11,23 @@ const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
 
 // ==================== Project / Scan ====================
 
-/** Scan a project directory for mdoc files */
-export async function scanProject(config: ScanConfig): Promise<TiltSeries[]> {
+/** Scan a project directory for mdoc files.
+ *
+ * The backend streams the scan as NDJSON: one `{type:"tiltSeries", tiltSeries}`
+ * line per parsed mdoc (so callers can display cards + placeholders while the
+ * scan is still running), followed by `{type:"done", total}`. Older backends
+ * returning a single JSON object are still handled.
+ */
+export interface ScanStatus {
+  phase: "indexing-images" | "scanning-mdocs";
+  detail?: Record<string, unknown>;
+}
+
+export async function scanProject(
+  config: ScanConfig,
+  onTiltSeries?: (ts: TiltSeries) => void,
+  onStatus?: (status: ScanStatus) => void,
+): Promise<TiltSeries[]> {
   const response = await fetch(`${API_BASE}/api/mdoc/scan`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -24,9 +39,55 @@ export async function scanProject(config: ScanConfig): Promise<TiltSeries[]> {
     throw new Error(`Scan failed: ${response.status} - ${errorText}`);
   }
 
-  const data = await response.json();
-  // Handle both camelCase and snake_case responses
-  const series = data.tilt_series || data.tiltSeries || [];
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("ndjson") || !response.body) {
+    const data = await response.json();
+    // Handle both camelCase and snake_case responses
+    const series: TiltSeries[] =
+      data.tilt_series || data.tiltSeries || [];
+    for (const ts of series) onTiltSeries?.(ts);
+    return series;
+  }
+
+  const series: TiltSeries[] = [];
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const handleLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      const message = JSON.parse(trimmed) as {
+        type?: string;
+        tiltSeries?: TiltSeries;
+        phase?: ScanStatus["phase"];
+        detail?: Record<string, unknown>;
+      };
+      if (message.type === "tiltSeries" && message.tiltSeries) {
+        series.push(message.tiltSeries);
+        onTiltSeries?.(message.tiltSeries);
+      } else if (message.type === "status" && message.phase) {
+        onStatus?.({ phase: message.phase, detail: message.detail });
+      }
+    } catch (e) {
+      console.warn("Failed to parse scan stream line:", e);
+    }
+  };
+
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let newlineIndex: number;
+    while ((newlineIndex = buffer.indexOf("\n")) >= 0) {
+      handleLine(buffer.slice(0, newlineIndex));
+      buffer = buffer.slice(newlineIndex + 1);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) handleLine(buffer);
+
   return series;
 }
 
@@ -35,19 +96,6 @@ export async function listTiltSeries(): Promise<TiltSeries[]> {
   const response = await fetch(`${API_BASE}/api/mdoc/list`);
   if (!response.ok) throw new Error("Failed to list tilt series");
   return response.json();
-}
-
-/** Get a specific tilt series */
-export async function getTiltSeries(tsId: string): Promise<TiltSeries | null> {
-  try {
-    const response = await fetch(
-      `${API_BASE}/api/mdoc/${encodeURIComponent(tsId)}`,
-    );
-    if (!response.ok) return null;
-    return response.json();
-  } catch {
-    return null;
-  }
 }
 
 // ==================== File Browser ====================
@@ -70,38 +118,6 @@ export async function listDirectory(
   if (!response.ok) throw new Error("Failed to list directory");
   const data = await response.json();
   return data.entries || [];
-}
-
-/** Save scan configuration */
-export async function saveConfig(config: ScanConfig): Promise<void> {
-  const response = await fetch(`${API_BASE}/api/files/save-config`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(config),
-  });
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Failed to save configuration: ${errorText}`);
-  }
-}
-
-/** Load scan configuration */
-export async function loadConfig(filename: string): Promise<ScanConfig> {
-  const response = await fetch(
-    `${API_BASE}/api/files/load-config?filename=${
-      encodeURIComponent(filename)
-    }`,
-  );
-  if (!response.ok) throw new Error("Failed to load configuration");
-  return response.json();
-}
-
-/** List saved configurations */
-export async function listConfigs(): Promise<string[]> {
-  const response = await fetch(`${API_BASE}/api/files/list-configs`);
-  if (!response.ok) throw new Error("Failed to list configs");
-  const data = await response.json();
-  return data.configs || [];
 }
 
 // ==================== Preview ====================
@@ -129,27 +145,25 @@ export async function fetchPng(
   return { blob, pngMtime };
 }
 
-/** Fetch current preview disk mtimes for all frames of a tilt series.
- *  Returns a map of zIndex -> mtime (entries missing means no disk file yet). */
-export async function fetchMtimes(
-  tsId: string,
-  bin = 8,
-): Promise<Map<number, number>> {
+export interface WarmResult {
+  frames: { zIndex: number; mtime: number }[];
+  rendered: number;
+  total: number;
+  errors: { zIndex: number; error: string }[];
+}
+
+/** Ask the backend to render all missing previews of one tilt series in
+ *  parallel, and return per-frame disk mtimes plus per-frame errors. */
+export async function warmPreviews(tsId: string, bin = 8): Promise<WarmResult> {
   const response = await fetch(
-    `${API_BASE}/api/preview/${
-      encodeURIComponent(tsId)
-    }/frame-mtimes?bin=${bin}&format=${PREVIEW_FORMAT}`,
+    `${API_BASE}/api/preview/${encodeURIComponent(tsId)}/warm?bin=${bin}&format=${PREVIEW_FORMAT}`,
+    { method: "POST" },
   );
-  if (!response.ok) throw new Error("Failed to fetch preview mtimes");
-  const data = await response.json();
-  if (!data || typeof data.mtimes !== 'object' || data.mtimes === null) {
-    throw new Error("Invalid mtimes response format");
+  if (!response.ok) {
+    const message = (await response.text()).trim();
+    throw new Error(message || `Failed to warm previews (${response.status})`);
   }
-  const result = new Map<number, number>();
-  for (const [zIndex, mtime] of Object.entries(data.mtimes)) {
-    result.set(Number(zIndex), mtime as number);
-  }
-  return result;
+  return response.json();
 }
 
 // ==================== Save / Delete ====================
@@ -217,21 +231,4 @@ export async function saveAll(
       ? saveResult.message
       : `Save succeeded, but delete had errors: ${deleteResult.failed?.join(", ") || "unknown"}`,
   };
-}
-
-// ==================== Frame Selection Helpers ====================
-
-/** Get frame selection state */
-export function getFrameSelection(
-  mdocPath: string,
-  zIndex: number,
-  original: boolean,
-  selectionsState?: Map<string, Map<number, boolean>>,
-): boolean {
-  if (selectionsState) {
-    const tsSelections = selectionsState.get(mdocPath);
-    if (!tsSelections) return original;
-    return tsSelections.get(zIndex) ?? original;
-  }
-  return original;
 }

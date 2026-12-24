@@ -4,21 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useAppState } from "@/lib/store";
 import { saveAll, scanProject, listTiltSeries } from "@/lib/api";
-import { cacheAllMdocs, clearCache, validateTsCache } from "@/lib/cache";
+import { loadTiltSeriesPreviews } from "@/lib/cache";
 import { TiltSeriesCard } from "./tilt-series-card";
 import { ScanDialog } from "./scan-dialog";
-import { CacheManager } from "./cache-manager";
 import type { Frame, ScanConfig, TiltSeries } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Slider } from "@/components/ui/slider";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 
 export function Gallery() {
   const {
@@ -38,12 +29,10 @@ export function Gallery() {
   const [bin, setBin] = useState(8);
   const [isSaving, setIsSaving] = useState(false);
   const [showScanDialog, setShowScanDialog] = useState(false);
-  const [isCaching, setIsCaching] = useState(false);
-  const [cacheProgress, setCacheProgress] = useState({
-    cached: 0,
-    total: 0,
-    currentTs: "",
-  });
+  const [loadingTs, setLoadingTs] = useState<string | null>(null);
+  const [scanPhase, setScanPhase] = useState<string | null>(null);
+  const [loadProgress, setLoadProgress] = useState({ done: 0, total: 0 });
+  const loadTokenRef = useRef(0);
   const [deletedFrames, setDeletedFrames] = useState<Map<string, Frame[]>>(new Map());
   const [sortBy, setSortBy] = useState<"angle" | "time">("angle");
   const [showDeleted, setShowDeleted] = useState(false);
@@ -66,14 +55,6 @@ export function Gallery() {
     }
   }, []);
 
-  // Validate cached PNGs after restoring persisted tilt series.
-  useEffect(() => {
-    for (const ts of tiltSeries) {
-      validateTsCache(ts, bin).catch((e) => {
-        console.warn(`[cache] Failed to validate ${ts.id}:`, e);
-      });
-    }
-  }, [tiltSeries, bin]);
 
   // Save thumbSize
   useEffect(() => {
@@ -122,28 +103,72 @@ export function Gallery() {
     });
   }, []);
 
+  const loadAllPreviews = useCallback(async (series: TiltSeries[], targetBin: number) => {
+    const token = ++loadTokenRef.current;
+    let success = 0;
+    let failed = 0;
+    for (const ts of series) {
+      if (loadTokenRef.current !== token) return; // superseded by a newer load
+      setLoadingTs(ts.id);
+      setLoadProgress({ done: 0, total: ts.frames.length });
+      const result = await loadTiltSeriesPreviews(ts, targetBin, (done, total) => {
+        if (loadTokenRef.current === token) setLoadProgress({ done, total });
+      });
+      success += result.success;
+      failed += result.failed;
+    }
+    if (loadTokenRef.current !== token) return;
+    setLoadingTs(null);
+    if (failed > 0) {
+      toast.warning(`Loaded ${success} previews, ${failed} failed`);
+    }
+  }, []);
+
+  const scanningRef = useRef(false);
+
   const handleScan = useCallback(
     async (config: ScanConfig) => {
+      scanningRef.current = true;
+      const collected: TiltSeries[] = [];
+      setScanPhase("indexing-images");
       try {
-        const series = await scanProject(config);
-        setTiltSeries(series);
+        await scanProject(
+          config,
+          (ts) => {
+            // Stream results: show each tilt series card (with loading
+            // placeholders) as soon as it is parsed.
+            collected.push(ts);
+            setScanPhase("scanning-mdocs");
+            setShowScanDialog(false);
+            setTiltSeries([...collected]);
+          },
+          (status) => setScanPhase(status.phase),
+        );
         setDeletedFrames(new Map());
         setShowScanDialog(false);
-        // Evict cached PNGs whose backend disk mtime has changed.
-        for (const ts of series) {
-          validateTsCache(ts, bin).catch((e) => {
-            console.warn(`[cache] Failed to validate ${ts.id}:`, e);
-          });
-        }
-        toast.success(`Scanned ${series.length} tilt series`);
+        toast.success(`Scanned ${collected.length} tilt series`);
       } catch (e) {
         toast.error("Scan failed", {
           description: e instanceof Error ? e.message : "Unknown error",
         });
+      } finally {
+        scanningRef.current = false;
+        setScanPhase(null);
+        // Trigger the preview-loading effect once the scan has finished.
+        if (collected.length > 0) setTiltSeries([...collected]);
       }
     },
     [setTiltSeries],
   );
+
+  // Load previews of all tilt series one series at a time whenever the loaded
+  // list or the binning factor changes. Skipped while a scan is still
+  // streaming results; the scan handler triggers it once complete.
+  useEffect(() => {
+    if (scanningRef.current) return;
+    if (tiltSeries.length === 0) return;
+    loadAllPreviews(tiltSeries, bin);
+  }, [tiltSeries, bin, loadAllPreviews]);
 
   const handleSaveAll = useCallback(async () => {
     if (tiltSeries.length === 0) {
@@ -232,68 +257,6 @@ export function Gallery() {
     getFrameSelection,
   ]);
 
-  const handleCacheAll = useCallback(async () => {
-    if (tiltSeries.length === 0) {
-      toast.warning("No tilt series loaded", {
-        description: "Scan a project first",
-      });
-      return;
-    }
-
-    setIsCaching(true);
-    try {
-      const result = await cacheAllMdocs(tiltSeries, bin, (progress) => {
-        setCacheProgress({
-          cached: progress.current,
-          total: progress.total,
-          currentTs: progress.currentTs,
-        });
-      });
-      toast.success(
-        `Cache complete: ${result.success}/${result.total} previews cached` +
-          (result.failed ? ` (${result.failed} failed)` : ""),
-      );
-    } catch (e) {
-      toast.error("Cache failed", {
-        description: e instanceof Error ? e.message : "Unknown error",
-      });
-    } finally {
-      setIsCaching(false);
-      setCacheProgress({ cached: 0, total: 0, currentTs: "" });
-    }
-  }, [tiltSeries]);
-
-  const handleClearCache = useCallback(async () => {
-    await clearCache();
-    toast.success("All cached previews deleted");
-  }, []);
-
-  const getSelectedCount = useCallback(
-    (ts: TiltSeries): number => {
-      let count = 0;
-      for (const frame of ts.frames) {
-        if (getFrameSelection(ts.mdocPath, frame.zIndex, frame.selected)) {
-          count++;
-        }
-      }
-      return count;
-    },
-    [getFrameSelection],
-  );
-
-  const stats = {
-    totalSeries: tiltSeries.length,
-    totalFrames: tiltSeries.reduce((sum, ts) => sum + ts.frames.length, 0),
-    selectedFrames: tiltSeries.reduce(
-      (sum, ts) =>
-        sum +
-        ts.frames.filter((f) =>
-          getFrameSelection(ts.mdocPath, f.zIndex, f.selected)
-        ).length,
-      0,
-    ),
-  };
-
   return (
     <div className="min-h-screen bg-background">
       {/* Navbar */}
@@ -374,44 +337,37 @@ export function Gallery() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Badge variant="outline">{stats.totalSeries} TS</Badge>
+            <Badge variant="outline">{tiltSeries.length} TS</Badge>
             <div className="flex items-center gap-2 px-2">
               <span className="text-xs text-muted-foreground">Bin:</span>
-              <Select
+              <select
                 value={bin.toString()}
-                onValueChange={(value) => setBin(Number(value))}
+                onChange={(e) => setBin(Number(e.target.value))}
+                className="h-7 w-16 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
+                aria-label="Binning factor"
               >
-                <SelectTrigger className="h-7 w-16">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="1">1x</SelectItem>
-                  <SelectItem value="2">2x</SelectItem>
-                  <SelectItem value="4">4x</SelectItem>
-                  <SelectItem value="8">8x</SelectItem>
-                </SelectContent>
-              </Select>
+                <option value="1">1x</option>
+                <option value="2">2x</option>
+                <option value="4">4x</option>
+                <option value="8">8x</option>
+              </select>
             </div>
             <div className="flex items-center gap-2 px-2">
               <span className="text-xs text-muted-foreground">Zoom:</span>
-              <Slider
+              <input
+                type="range"
                 value={thumbSize}
-                onValueChange={(value) => setThumbSize(Number(value))}
+                onChange={(e) => setThumbSize(Number(e.target.value))}
                 min={64}
                 max={1024}
                 step={8}
-                className="w-32"
+                className="h-1.5 w-32 cursor-pointer accent-primary"
+                aria-label="Thumbnail zoom"
               />
               <span className="text-xs text-muted-foreground">
                 {thumbSize}px
               </span>
             </div>
-            <CacheManager
-              onCacheAll={handleCacheAll}
-              onClearCache={handleClearCache}
-              isCaching={isCaching}
-              cacheProgress={cacheProgress}
-            />
             <Button
               variant="default"
               size="sm"
@@ -471,13 +427,23 @@ export function Gallery() {
           </div>
         )}
 
-        {/* Cache progress */}
-        {isCaching && cacheProgress.total > 0 && (
+        {/* Scan in progress */}
+        {scanPhase && (
           <div className="mb-4 rounded-lg border bg-muted p-4">
-            <p className="text-sm font-medium">Caching previews...</p>
+            <p className="text-sm font-medium">
+              {scanPhase === "indexing-images"
+                ? "Scanning project — indexing image directory..."
+                : "Scanning project — parsing mdoc files..."}
+            </p>
+          </div>
+        )}
+
+        {/* Preview loading progress */}
+        {loadingTs && loadProgress.total > 0 && (
+          <div className="mb-4 rounded-lg border bg-muted p-4">
+            <p className="text-sm font-medium">Loading previews...</p>
             <p className="text-xs text-muted-foreground">
-              {cacheProgress.cached} / {cacheProgress.total} cached
-              {cacheProgress.currentTs && ` - ${cacheProgress.currentTs}`}
+              {loadProgress.done} / {loadProgress.total} - {loadingTs}
             </p>
           </div>
         )}
@@ -519,7 +485,6 @@ export function Gallery() {
                 }
                 setBatchSelection(ts.mdocPath, map);
               }}
-              onReset={() => clearTsSelections(ts.mdocPath)}
               onReset={() => clearTsSelections(ts.mdocPath)}
               onFrameToggle={(frame) => {
                 const current = getFrameSelection(

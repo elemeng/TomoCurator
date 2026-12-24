@@ -99,15 +99,23 @@ pub fn cache_disk_path(
         .join(format!("frame_{frame_id:04}.{}", format.extension()))
 }
 
-/// Write encoded preview bytes atomically (write temp then rename).
+/// Write encoded preview bytes atomically (write a unique temp file then rename).
+///
+/// The temp name includes process id and a monotonic counter so parallel
+/// renders of the same frame can never clobber each other's temp file.
 pub fn save_encoded(data: &[u8], path: &Path) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
     }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
     let tmp = path.with_extension(format!(
-        "{}.tmp",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("bin")
+        "{ext}.{}.{}.tmp",
+        std::process::id(),
+        NEXT_TMP.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::write(&tmp, data).map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path)

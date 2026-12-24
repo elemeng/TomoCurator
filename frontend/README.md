@@ -33,6 +33,6 @@ In production the Rust backend serves `out/` and the API from a single port.
 - `src/components/gallery/` — gallery, tilt series cards, frame thumbnails, scan dialog, file browser, cache manager
 - `src/components/ui/` — shadcn/ui primitives
 - `src/lib/api.ts` — API client (preview format constant `PREVIEW_FORMAT = "webp"`)
-- `src/lib/cache.ts` — preview cache (memory LRU + IndexedDB, WebP)
+- `src/lib/cache.ts` — preview store + cache (memory LRU + IndexedDB, WebP) and TS-by-TS prefetch (`loadTiltSeriesPreviews`)
 - `src/lib/store.tsx` — React context state, localStorage persistence
 - `src/lib/types.ts` — shared TypeScript types

@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document describes the caching architecture for preview images, MDOC files, and application state in the CryoET Tilt Series Curator (v1.1.0).
+This document describes the caching architecture for preview images, MDOC files, and application state in the CryoET Tilt Series Curator (v1.2.0).
 
 Preview images are encoded as **lossless WebP** by default (PNG remains available via `?format=png`). All caches are keyed by format so WebP and PNG entries never collide.
 
@@ -32,33 +32,31 @@ Request → Memory Cache → IndexedDB → Backend API
 
 **Key Design Principle:** Memory cache and IndexedDB operate independently. Items evicted from memory remain in IndexedDB until explicitly deleted.
 
-#### 1. Memory Cache (LRU)
+#### 1. Preview Store (what thumbnails render)
 
-- **Maximum Size:** 2GB
-- **Data Structure:** `Map<string, PngCacheItem>`
-- **Cache Key Format:** `{tsId}_{zIndex}_bin{bin}_webp`
-- **Eviction Policy:** LRU when exceeding 2GB capacity
-- **Tracked Properties:**
-  - `data`: Blob (preview image data, WebP by default)
-  - `size`: number (bytes)
-  - `timestamp`: number (last access time)
-  - `mrcPath`: string (source file path, used for validity)
-  - `pngMtime`: number (disk preview mtime for staleness checks; retained field name for API compatibility)
-
-**Key Functions:**
+Thumbnails no longer load per viewport. Every preview of a loaded tilt series is fetched up front, one tilt series at a time, and rendered from a shared store:
 
 ```typescript
-// Get preview with automatic promotion from IndexedDB
-async function getPng(tsId: string, zIndex: number, mrcPath: string, bin = 8): Promise<{ blob: Blob; pngMtime: number } | null>
+type PreviewEntry =
+  | { status: "loading" }
+  | { status: "ready"; url: string; mtime: number }
+  | { status: "error"; message: string };
 
-// Store in memory + IndexedDB
-async function putPng(tsId: string, zIndex: number, data: Blob, mrcPath: string, pngMtime: number, bin = 8): Promise<void>
-
-// Clear all memory + IndexedDB cache
-async function clearCache(): Promise<void>
+function previewStoreKey(tsId: string, zIndex: number, bin: number): string
+function getPreviewEntry(key: string): PreviewEntry
+function subscribePreviews(listener: () => void): () => void
 ```
 
-#### 2. IndexedDB Cache
+`FrameThumbnail` subscribes via `useSyncExternalStore` and renders the object URL when ready, a placeholder while loading, or the backend error text on failure (e.g. multi-slice MRC).
+
+#### 2. Memory Cache (LRU)
+
+- **Maximum Size:** 2GB
+- **Cache Key Format:** `{tsId}_{zIndex}_bin{bin}_webp`
+- **Eviction Policy:** LRU when exceeding 2GB capacity
+- **Tracked Properties:** `data` (Blob), `size`, `timestamp`, `mrcPath`, `pngMtime`
+
+#### 3. IndexedDB Cache
 
 - **Database Name:** `TsSvCache`
 - **Version:** 3
@@ -67,35 +65,41 @@ async function clearCache(): Promise<void>
 - **No quota management** (relies on browser's built-in storage limits)
 - **DB version bumps** purge stale cache entries when the cache format changes
 - v1.1.0 bumped from version 2 (PNG, key `{tsId}_{zIndex}_bin{bin}`) to version 3 (WebP, key suffix `_webp`), dropping old entries on upgrade
+- `onblocked` is handled: if another tab holds an older-version connection, the frontend logs a warning and continues without the persisted cache instead of hanging
 
-**Initialization:**
-
-```typescript
-async function initDB(): Promise<IDBDatabase>
-```
-
-#### Cache Validation
-
-The frontend validates cached previews against backend disk mtimes:
+#### Tilt-Series Prefetch (`loadTiltSeriesPreviews`)
 
 ```typescript
-// Validate cached previews for a tilt series against backend mtimes
-async function validateTsCache(ts: TiltSeries, bin = 8): Promise<void>
+async function loadTiltSeriesPreviews(
+  ts: TiltSeries,
+  bin: number,
+  onProgress?: (done: number, total: number) => void,
+): Promise<{ success: number; failed: number }>
 ```
 
-This fetches current disk mtimes from the backend (`GET /api/preview/{ts_id}/frame-mtimes?bin=N&format=webp`) and evicts entries whose stored `pngMtime` differs from the backend's current value. A single readonly IndexedDB transaction reads all keys for the series, then a single readwrite transaction deletes stale entries.
+1. The gallery calls `loadTiltSeriesPreviews` for each tilt series sequentially whenever the loaded tilt series or the binning factor changes (`gallery.tsx` effect). There is no viewport lazy-loading and no manual Cache/Clear button.
+2. `POST /api/preview/{tsId}/warm?bin=N&format=webp` makes the backend render every missing preview of that series in parallel (disk/memory hits are skipped) and returns per-frame disk mtimes plus per-frame errors.
+3. The frontend then serves each frame from memory cache when its stored `mtime` equals the backend mtime, otherwise from IndexedDB when it matches, otherwise fetches it once from the backend (`GET /api/preview/{tsId}/{frameId}`) and stores it in both caches. Fetch concurrency is 4.
+4. Previews are published into the shared store as they arrive, so thumbnails render progressively.
 
-#### Bulk Caching
 
-```typescript
-// Cache all selected frames of a single tilt series (concurrency = 6)
-async function cacheMdoc(ts: TiltSeries, bin?: number, onProgress?: (current: number, total: number) => void): Promise<{ success: number; failed: number }>
+### Backend Background Render Pool (`backend/src/render.rs`)
 
-// Cache all tilt series sequentially
-async function cacheAllMdocs(tiltSeries: TiltSeries[], bin?: number, onProgress?: (progress) => void): Promise<{ success: number; failed: number; total: number }>
-```
+Previews are rendered by a persistent follower process inside the backend,
+independent of any frontend request:
 
-Bulk caching requests `format=webp` via the API client's `PREVIEW_FORMAT` constant.
+- **Queue:** `RenderJob { ts_id, frame_id, mrc_path, bin, format, png_dir }` keyed by `{ts_id}_{frame_id}_bin{bin}_{ext}`. Duplicate keys are never queued twice.
+- **Feeding:** `POST /api/mdoc/scan` streams NDJSON (`status` → per-TS `tiltSeries` lines → `done`); as each mdoc is parsed it calls `render::enqueue_tilt_series`, so frames start rendering the moment they are discovered — the frontend is not waited on. The frontend shows each tilt series card + loading placeholders as its line arrives.
+- **Workers:** `N = available_parallelism` background threads (= `nproc`, min 2; override with `PREVIEW_WORKERS`) pull jobs from a `Mutex<VecDeque>` + `Condvar` queue and render at full speed. A job reuses an existing on-disk preview instead of re-rendering (MRC sources are immutable), so rescans with a populated preview directory finish in milliseconds.
+- **Background render pool (v1.2.0):** scan streams NDJSON and immediately feeds `render::enqueue_tilt_series`; a persistent `nproc`-worker pool renders previews at full speed independent of the frontend. `GET /api/preview/{ts_id}/{frame_id}` and `POST /api/preview/{ts_id}/warm` only wait on the shared job status. Jobs reuse existing on-disk previews (MRC sources are immutable) so rescans are near-instant.
+- **Streaming scan (v1.2.0):** `POST /api/mdoc/scan` streams status + per-tilt-series NDJSON lines; the frontend shows cards with loading placeholders as soon as each mdoc is parsed.
+- **Render pipeline optimizations (v1.1.0):**
+  - MRC read is zero-copy (`subregion` → borrowed `DataView`); Float16 converts with `half`'s F16C/NEON slice kernels in 64k-element parallel chunks, integer modes convert in parallel chunks, Float32 is copied directly (~7ms vs ~51ms for 4096²).
+  - Lanczos-3 vertical pass keeps four `f32x8` accumulators (32 columns) in registers across taps; weights are stored in one flat buffer (`AxisWeights`) instead of per-pixel `Vec`s.
+  - Binning, contrast (`f32x8`) and the upload/download prefetch all use rayon / bounded concurrency.
+- **Results:** written to `PREVIEW_CACHE` and `{png_dir}/...` then stored as `JobStatus::Done(Result)`. `GET /api/preview/{id}` and `POST /api/preview/{ts_id}/warm` only **wait** on the shared job status; they never trigger a duplicate render and never block the pool.
+- **Reset:** each new scan calls `render::reset()` to drop stale queued jobs and status entries.
+- **Errors:** per-job errors (e.g. multi-slice MRC) are recorded as `JobStatus::Done(Err(msg))` and returned by `warm` so the UI can show them.
 
 ### Backend Architecture (`backend/src/cache/lru.rs`)
 
@@ -106,6 +110,11 @@ Bulk caching requests `format=webp` via the API client's `PREVIEW_FORMAT` consta
 - **Cache Key:** Hash of `ts_id`, `frame_id`, `bin`, and `format` (`"webp"` / `"png"`) via `DefaultHasher`
 - **Eviction Policy:** When over capacity, evicts the entry with the oldest `last_accessed` timestamp (O(n) scan, only on write path)
 - **Instance:** Global singleton `PREVIEW_CACHE` in `backend/src/routes/preview.rs`
+
+**Warm endpoint (`POST /api/preview/{ts_id}/warm`):**
+- Joins the background render queue for every frame with an absolute `mrc_path` (the scan already enqueued them for `bin=8` / WebP).
+- Missing `bin`/format combinations are enqueued and rendered by the same worker pool; the endpoint just waits for completion.
+- Returns `{ frames: [{ zIndex, mtime }], rendered, total, errors: [{ zIndex, error }] }`.
 
 **Entry Fields:**
 - `data: Vec<u8>` — encoded image bytes (WebP or PNG)
@@ -143,10 +152,12 @@ Request → Memory Cache → Disk Cache → Preview Generation
 The backend prevents duplicate preview generation when multiple requests arrive simultaneously for the same frame + bin + format:
 
 ```rust
-static INFLIGHT: LazyLock<Mutex<HashMap<String, oneshot::Receiver<(Vec<u8>, Option<u64>)>>>>;
+static INFLIGHT: LazyLock<Mutex<HashMap<String, watch::Receiver<Option<Result<(Arc<Vec<u8>>, Option<u64>), String>>>>>>;
 ```
 
-The in-flight key includes the output format (`{ts_id}_{frame_id}_bin{bin}_{ext}`). When a request arrives while another is already processing the same key, the second request waits on the `oneshot::Receiver` for the first to complete. The inflight entry is always cleaned up after processing (success or failure) to prevent stale entries.
+The in-flight key includes the output format (`{ts_id}_{frame_id}_bin{bin}_{ext}`). The first request becomes the producer; later requests clone the receiver and `wait_for` the published result (whether `Ok` payload or `Err` message). An `InFlightGuard` removes the map entry and wakes waiters with an error on every exit path, including early `?` returns, so no entry can be left dangling.
+
+Temp files for atomic disk writes are unique per render (`frame_0006.webp.<pid>.<counter>.tmp`) so parallel renders of one frame cannot clobber each other's temp file.
 
 ### Preview Generation Pipeline
 
@@ -277,13 +288,13 @@ pub fn write_mdoc_with_selections(
 ### API Endpoints (`backend/src/routes/mdoc.rs`)
 
 ```
-POST /api/mdoc/scan           # Scan directory (jwalk), parse all mdoc files
+POST /api/mdoc/scan           # Scan directory (jwalk), stream NDJSON: status lines,
+                              # one {type:"tiltSeries"} line per parsed mdoc,
+                              # then {type:"done", total}
 GET  /api/mdoc/list           # List all tilt series
 GET  /api/mdoc/{ts_id}        # Get specific tilt series
 POST /api/mdoc/save-all       # Save all selections (batch)
 POST /api/mdoc/delete-all     # Delete multiple mdoc files
-POST /api/mdoc/batch-save     # Save selections for a single mdoc
-POST /api/mdoc/backup-delete  # Backup and delete an mdoc file
 ```
 
 ---
@@ -373,7 +384,7 @@ Delete → Backup → Delete file → Remove from project_state
 1. **Initial Load:** Check memory → IndexedDB → Backend
 2. **On Display:** Lazy load via intersection observer
 3. **After Scan:** Validate cached previews against backend mtimes
-4. **Manual Operations:** Cache all / Clear cache
+4. **Manual Operations:** none (no Cache/Clear button; previews are loaded automatically)
 
 ### MDOC Cache Lifecycle
 
@@ -387,12 +398,10 @@ Delete → Backup → Delete file → Remove from project_state
 
 **Preview Memory Cache Cleared On:**
 - LRU eviction (when exceeding 2GB limit)
-- Manual clear operation
-- `validateTsCache` (stale mtime mismatch)
+- `bin` change (a separate key per `bin`)
+- Page reload (memory only)
 
 **Preview IndexedDB Cache Cleared On:**
-- Manual clear operation
-- `validateTsCache` (stale mtime mismatch)
 - DB version upgrade (format change)
 
 **MDOC State Cleared On:**
@@ -414,10 +423,10 @@ Delete → Backup → Delete file → Remove from project_state
 - Two-tier design balances speed and capacity
 - LRU eviction prevents memory overflow
 - IndexedDB provides persistence across reloads
-- Lazy loading via IntersectionObserver reduces initial load time
+- Tilt-series prefetch: one `warm` call renders all missing previews on the backend, then the frontend downloads them with 4-way concurrency
 - Concurrent task deduplication prevents duplicate preview generation
 
-**Optimizations (v1.1.0):**
+**Optimizations (v1.1.0/v1.2.0):**
 - WebP lossless encoding by default (smaller and faster than PNG)
 - Single encode per preview: bytes reused for disk and memory caches
 - Lanczos-3 anti-aliased resampling (parallel, `wide::f32x8`)
@@ -433,7 +442,7 @@ Delete → Backup → Delete file → Remove from project_state
 - Debounced writes to reduce I/O
 - ImageMatcher cache for file lookups
 
-**Optimizations (v1.1.0):**
+**Optimizations (v1.1.0/v1.2.0):**
 - SubFramePath stem matching (extension-agnostic) with configurable cuts
 - `memchr::memmem` SIMD substring search; parallel over candidates with `rayon`
 - `jwalk` parallel directory scanning for mdocs and images
@@ -467,30 +476,21 @@ Delete → Backup → Delete file → Remove from project_state
 #### Preview Cache Functions
 
 ```typescript
-// Get preview from cache hierarchy (memory → IndexedDB → backend)
-async function getPng(tsId: string, zIndex: number, mrcPath: string, bin?: number): Promise<{ blob: Blob; pngMtime: number } | null>
+// Store subscription for thumbnails
+function previewStoreKey(tsId: string, zIndex: number, bin: number): string
+function getPreviewEntry(key: string): PreviewEntry
+function subscribePreviews(listener: () => void): () => void
 
-// Store preview in cache (memory + IndexedDB)
-async function putPng(tsId: string, zIndex: number, data: Blob, mrcPath: string, pngMtime: number, bin?: number): Promise<void>
+// Warm + download every preview of one tilt series (used by the gallery)
+async function loadTiltSeriesPreviews(ts: TiltSeries, bin: number, onProgress?: (done: number, total: number) => void): Promise<{ success: number; failed: number }>
 
-// Clear all preview cache (memory + IndexedDB)
-async function clearCache(): Promise<void>
-
-// Validate cached previews against backend mtimes
-async function validateTsCache(ts: TiltSeries, bin?: number): Promise<void>
-
-// Cache all selected frames of a single tilt series
-async function cacheMdoc(ts: TiltSeries, bin?: number, onProgress?: (current: number, total: number) => void): Promise<{ success: number; failed: number }>
-
-// Cache all tilt series sequentially
-async function cacheAllMdocs(tiltSeries: TiltSeries[], bin?: number, onProgress?: (progress) => void): Promise<{ success: number; failed: number; total: number }>
 ```
 
 #### IndexedDB
 
 ```typescript
-// Initialize IndexedDB database
-async function initDB(): Promise<IDBDatabase>
+// Open IndexedDB database (handles onblocked; returns null if unavailable)
+function initDB(): Promise<IDBDatabase | null>
 ```
 
 ### Frontend API Client (`src/lib/api.ts`)
@@ -500,19 +500,20 @@ async function initDB(): Promise<IDBDatabase>
 export const PREVIEW_FORMAT = "webp";
 
 // Scan project directory
-async function scanProject(config: ScanConfig): Promise<TiltSeries[]>
+async function scanProject(
+  config: ScanConfig,
+  onTiltSeries?: (ts: TiltSeries) => void,
+  onStatus?: (status: ScanStatus) => void,
+): Promise<TiltSeries[]>
 
 // List all tilt series
 async function listTiltSeries(): Promise<TiltSeries[]>
 
-// Get specific tilt series
-async function getTiltSeries(tsId: string): Promise<TiltSeries | null>
-
 // Fetch preview image from backend (WebP by default; surfaces backend error text)
 async function fetchPng(tsId: string, zIndex: number, bin?: number): Promise<{ blob: Blob; pngMtime: number }>
 
-// Fetch preview disk mtimes for a tilt series
-async function fetchMtimes(tsId: string, bin?: number): Promise<Map<number, number>>
+// Warm all missing previews of a tilt series in parallel; returns mtimes + errors
+async function warmPreviews(tsId: string, bin?: number): Promise<WarmResult>
 
 // Save all selections (batch)
 async function saveAll(tiltSeries: TiltSeries[], selectionsState: SelectionState, deletePaths?: string[]): Promise<SaveAllResult>
@@ -523,10 +524,6 @@ async function fetchUserHome(): Promise<string>
 // List directory contents
 async function listDirectory(path: string): Promise<{ name: string; type: "dir" | "file" }[]>
 
-// Save/load/list scan configurations
-async function saveConfig(config: ScanConfig): Promise<void>
-async function loadConfig(filename: string): Promise<ScanConfig>
-async function listConfigs(): Promise<string[]>
 ```
 
 ### Backend Cache API (`backend/src/cache/lru.rs`)
@@ -590,15 +587,6 @@ POST /api/mdoc/delete-all
 Request: { mdoc_paths: string[] }
 Response: { success, deleted, failed, message }
 
-# Batch save single mdoc
-POST /api/mdoc/batch-save
-Request: { mdoc_path, selections: Record<zIndex, bool> }
-Response: { success, message, backup_path?, updated_tilt_series? }
-
-# Backup and delete
-POST /api/mdoc/backup-delete
-Request: { mdoc_path }
-Response: { success, message, backup_path? }
 ```
 
 ### Backend Preview API (`backend/src/routes/preview.rs`)
@@ -609,14 +597,10 @@ GET /api/preview/{ts_id}/{frame_id}
 Query: bin (1,2,4,8), format ("webp" default | "png")
 Response: image/webp or image/png (with x-png-mtime header)
 
-# Get frame disk mtimes
-GET /api/preview/{ts_id}/frame-mtimes
+# Warm missing previews of a tilt series (parallel render on the backend)
+POST /api/preview/{ts_id}/warm
 Query: bin (1,2,4,8), format ("webp" default | "png")
-Response: { mtimes: Record<zIndex, mtime> }
-
-# Get capabilities
-GET /api/preview/capabilities
-Response: { supported_bins, default_bin, format, formats }
+Response: { frames: [{zIndex, mtime}], rendered, total, errors: [{zIndex, error}] }
 ```
 
 ---
@@ -733,11 +717,8 @@ pub struct SaveAllResponse {
 
 ### When Using Preview Cache
 
-1. **Use `getPng()` for all preview access** — It handles the cache hierarchy automatically
+1. **Use `loadTiltSeriesPreviews()` for all preview loading** — it handles warm, cache lookup and progressive rendering
 2. **Let LRU manage memory** — Don't manually clear unless necessary; items stay in IndexedDB
-3. **Use `cacheAllMdocs()` for offline preparation** — Pre-cache before going offline
-4. **Use `validateTsCache()` after scan** — Ensures cached previews are still fresh
-5. **Use `clearCache()` to free space** — Clears both memory and IndexedDB caches
 
 ### When Using MDOC Cache
 
@@ -770,8 +751,8 @@ pub struct SaveAllResponse {
 - Solution: Reduce `MAX_MEMORY_CACHE` or clear cache
 
 **Problem:** Stale previews after file changes
-- Check: `validateTsCache()` was called after scan
-- Solution: Re-scan project or manually clear cache
+- Check: the `warm` call succeeded and the stored `pngMtime` matches the backend mtime
+- Solution: Re-scan project (it re-warms and revalidates) or clear the browser cache
 
 **Problem:** IndexedDB entries not found after upgrade
 - Check: DB version was bumped (purges old format entries)

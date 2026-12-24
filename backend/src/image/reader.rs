@@ -1,9 +1,6 @@
 use ndarray::Array2;
 use std::path::Path;
 
-/// Minimum slice size (voxels) before splitting the read into parallel row bands.
-const PARALLEL_MIN_VOXELS: usize = 262_144;
-
 /// Read a single-slice MRC/TIFF image file as a 2D f32 array.
 ///
 /// Supports `.mrc`, `.mrcs`, `.rec` (MRC/CCP4) and `.tif`, `.tiff` (TIFF).
@@ -42,39 +39,28 @@ fn read_mrc_slice(path: &str) -> Result<Array2<f32>, String> {
         return Err(format!("MRC file {path}: empty slice dimensions"));
     }
 
-    // Read the only Z slice (one 2D image per MRC file). Convert row bands
-    // in parallel: mrc's own parallel path only splits multi-slice blocks, so
-    // a single-slice Volume is converted by one thread. Splitting by rows lets
-    // each band hit mrc's SIMD conversion kernels independently.
-    use rayon::prelude::*;
-
-    const BAND_ROWS: usize = 64;
-    let flat: Vec<f32> = if ny >= BAND_ROWS * 2 && slice_len >= PARALLEL_MIN_VOXELS {
-        let bands: Vec<Result<Vec<f32>, String>> = (0..ny)
-            .into_par_iter()
-            .step_by(BAND_ROWS)
-            .map(|y0| {
-                let rows = BAND_ROWS.min(ny - y0);
-                let block = reader
-                    .convert::<f32>()
-                    .subregion([0, y0, 0], [nx, rows, 1])
-                    .map_err(|e| format!("failed to read MRC slice from {path}: {e}"))?;
-                Ok(block.data)
-            })
-            .collect();
-
-        let mut flat = Vec::with_capacity(slice_len);
-        for band in bands {
-            flat.extend(band?);
+    // Read the single slice zero-copy. `subregion` yields a borrowed DataView
+    // for native-endian files; Float16 (EER detector) and integer modes are
+    // then converted in parallel chunks using vectorized slice kernels.
+    let block = reader
+        .subregion([0, 0, 0], [nx, ny, 1])
+        .map_err(|e| format!("failed to read MRC slice from {path}: {e}"))?;
+    let flat: Vec<f32> = {
+        use mrc::DataView;
+        match block.data() {
+            DataView::Float32(slice) => slice.to_vec(),
+            DataView::Float16(slice) => convert_f16_parallel(slice),
+            DataView::Int8(slice) => convert_par(slice, |v| v as f32),
+            DataView::Int16(slice) => convert_par(slice, |v| v as f32),
+            DataView::Uint16(slice) => convert_par(slice, |v| v as f32),
+            _ => reader
+                .convert::<f32>()
+                .subregion([0, 0, 0], [nx, ny, 1])
+                .map_err(|e| format!("failed to read MRC slice from {path}: {e}"))?
+                .data,
         }
-        flat
-    } else {
-        let block = reader
-            .convert::<f32>()
-            .subregion([0, 0, 0], [nx, ny, 1])
-            .map_err(|e| format!("failed to read MRC slice from {path}: {e}"))?;
-        block.data
     };
+
     if flat.len() != slice_len {
         return Err(format!(
             "MRC file {path}: expected {slice_len} pixels but got {}",
@@ -84,6 +70,35 @@ fn read_mrc_slice(path: &str) -> Result<Array2<f32>, String> {
 
     Array2::from_shape_vec((ny, nx), flat)
         .map_err(|e| format!("failed to create array from MRC data from {path}: {e}"))
+}
+
+/// Chunk size (elements) for parallel slice conversions.
+const CONVERT_CHUNK: usize = 65_536;
+
+/// Parallel conversion of an `f16` slice to `f32`, using `half`'s
+/// F16C (x86) / NEON (aarch64) vectorized slice conversion.
+fn convert_f16_parallel(src: &[mrc::f16]) -> Vec<f32> {
+    use half::slice::HalfFloatSliceExt;
+    use rayon::prelude::*;
+
+    let mut dst = vec![0.0f32; src.len()];
+    dst.par_chunks_mut(CONVERT_CHUNK)
+        .enumerate()
+        .for_each(|(chunk_idx, out)| {
+            let start = chunk_idx * CONVERT_CHUNK;
+            src[start..start + out.len()].convert_to_f32_slice(out);
+        });
+    dst
+}
+
+/// Parallel conversion of an integer slice to `f32`.
+fn convert_par<T: Copy + Send + Sync>(src: &[T], cast: fn(T) -> f32) -> Vec<f32> {
+    use rayon::prelude::*;
+
+    src.par_chunks(CONVERT_CHUNK)
+        .map(|chunk| chunk.iter().map(|&v| cast(v)).collect::<Vec<f32>>())
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 fn read_tiff(path: &str) -> Result<Array2<f32>, String> {

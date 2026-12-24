@@ -17,37 +17,61 @@ fn lanczos3(x: f32) -> f32 {
     a * b
 }
 
-/// Precompute normalized Lanczos-3 weights for one resize axis.
+/// Precomputed normalized Lanczos-3 taps for one resize axis.
 ///
-/// Returns `(first_input_index, weights)` for each output coordinate. The
-/// filter support is scaled by `max(1, in_len / out_len)` so downscaling
-/// widens the kernel (proper anti-aliasing) and upscaling keeps the 3-lobe
-/// kernel.
-fn build_weights(in_len: usize, out_len: usize) -> Vec<(usize, Vec<f32>)> {
-    let ratio = in_len as f32 / out_len as f32;
-    let scale = ratio.max(1.0);
-    let support = 3.0 * scale;
+/// Stored as flat slices (`offsets` is `out_len + 1` long) so the inner loops
+/// read a single contiguous weight buffer instead of chasing per-pixel `Vec`s.
+struct AxisWeights {
+    first: Vec<usize>,
+    offsets: Vec<usize>,
+    values: Vec<f32>,
+}
 
-    (0..out_len)
-        .map(|out_idx| {
+impl AxisWeights {
+    fn build(in_len: usize, out_len: usize) -> Self {
+        let ratio = in_len as f32 / out_len as f32;
+        let scale = ratio.max(1.0);
+        let support = 3.0 * scale;
+
+        let mut first = Vec::with_capacity(out_len);
+        let mut offsets = Vec::with_capacity(out_len + 1);
+        let mut values = Vec::new();
+        offsets.push(0);
+
+        for out_idx in 0..out_len {
             let center = (out_idx as f32 + 0.5) * ratio;
             let center_minus = center - 0.5;
             let left = ((center - support).floor() as i64).clamp(0, in_len as i64 - 1) as usize;
             let right =
                 ((center + support).ceil() as i64).clamp(left as i64 + 1, in_len as i64) as usize;
 
-            let mut weights: Vec<f32> = (left..right)
-                .map(|i| lanczos3((i as f32 - center_minus) / scale))
-                .collect();
-            let sum: f32 = weights.iter().sum();
+            let start = values.len();
+            values.extend((left..right).map(|i| lanczos3((i as f32 - center_minus) / scale)));
+            let sum: f32 = values[start..].iter().sum();
             if sum.abs() > f32::EPSILON {
-                for w in &mut weights {
+                for w in &mut values[start..] {
                     *w /= sum;
                 }
             }
-            (left, weights)
-        })
-        .collect()
+            first.push(left);
+            offsets.push(values.len());
+        }
+
+        Self {
+            first,
+            offsets,
+            values,
+        }
+    }
+
+    #[inline]
+    fn taps(&self, out_idx: usize) -> (usize, &[f32]) {
+        let start = self.offsets[out_idx];
+        let end = self.offsets[out_idx + 1];
+        (self.first[out_idx], &self.values[start..end])
+    }
+
+
 }
 
 /// Resize a 2D f32 image to `new_w × new_h` with a Lanczos-3 filter.
@@ -82,48 +106,71 @@ pub fn resize_lanczos3(
         }
     };
 
-    let weights_y = build_weights(h, new_h);
-    let weights_x = build_weights(w, new_w);
+    let weights_y = AxisWeights::build(h, new_h);
+    let weights_x = AxisWeights::build(w, new_w);
 
     // Pass 1: vertical resize -> (new_h, w), SIMD across x.
+    //
+    // Weights are broadcast once per tap; four `f32x8` accumulators (32
+    // columns) are kept in registers across all taps to hide FMA latency and
+    // keep each source row access sequential.
     let mut vertical = vec![0.0f32; new_h * w];
     vertical
         .par_chunks_mut(w)
         .enumerate()
         .for_each(|(out_y, out_row)| {
-            let (first_y, weights) = &weights_y[out_y];
-            let simd_len = w / 8 * 8;
+            let (first_y, weights) = weights_y.taps(out_y);
+            let taps = weights.len();
+            let src = &data[first_y * w..(first_y + taps) * w];
+            let simd_len = w / 32 * 32;
 
-            for x in (0..simd_len).step_by(8) {
-                let mut acc = f32x8::ZERO;
+            for x in (0..simd_len).step_by(32) {
+                let mut acc0 = f32x8::ZERO;
+                let mut acc1 = f32x8::ZERO;
+                let mut acc2 = f32x8::ZERO;
+                let mut acc3 = f32x8::ZERO;
+
                 for (i, &weight) in weights.iter().enumerate() {
-                    let row_start = (first_y + i) * w + x;
-                    let values = f32x8::from_array([
-                        data[row_start],
-                        data[row_start + 1],
-                        data[row_start + 2],
-                        data[row_start + 3],
-                        data[row_start + 4],
-                        data[row_start + 5],
-                        data[row_start + 6],
-                        data[row_start + 7],
+                    let row = &src[i * w + x..i * w + x + 32];
+                    let wv = f32x8::splat(weight);
+                    let v0 = f32x8::from_array([
+                        row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7],
                     ]);
-                    acc = values.mul_add(f32x8::splat(weight), acc);
+                    let v1 = f32x8::from_array([
+                        row[8], row[9], row[10], row[11], row[12], row[13], row[14], row[15],
+                    ]);
+                    let v2 = f32x8::from_array([
+                        row[16], row[17], row[18], row[19], row[20], row[21], row[22], row[23],
+                    ]);
+                    let v3 = f32x8::from_array([
+                        row[24], row[25], row[26], row[27], row[28], row[29], row[30], row[31],
+                    ]);
+                    acc0 = v0.mul_add(wv, acc0);
+                    acc1 = v1.mul_add(wv, acc1);
+                    acc2 = v2.mul_add(wv, acc2);
+                    acc3 = v3.mul_add(wv, acc3);
                 }
-                let sums = acc.to_array();
-                out_row[x..x + 8].copy_from_slice(&sums);
+
+                out_row[x..x + 8].copy_from_slice(&acc0.to_array());
+                out_row[x + 8..x + 16].copy_from_slice(&acc1.to_array());
+                out_row[x + 16..x + 24].copy_from_slice(&acc2.to_array());
+                out_row[x + 24..x + 32].copy_from_slice(&acc3.to_array());
             }
 
+            // Remaining pixels (fewer than 32): scalar tail.
             for x in simd_len..w {
                 let mut sum = 0.0f32;
                 for (i, &weight) in weights.iter().enumerate() {
-                    sum += data[(first_y + i) * w + x] * weight;
+                    sum += src[i * w + x] * weight;
                 }
                 out_row[x] = sum;
             }
         });
 
     // Pass 2: horizontal resize -> (new_h, new_w), parallel over rows.
+    // Plain scalar per-row loop: the horizontal taps are contiguous and the
+    // earlier gather-based SIMD variant was slower than this due to per-lane
+    // bounds checks, so it is kept simple.
     let mut output = vec![0.0f32; new_h * new_w];
     output
         .par_chunks_mut(new_w)
@@ -131,7 +178,7 @@ pub fn resize_lanczos3(
         .for_each(|(out_y, out_row)| {
             let in_row = &vertical[out_y * w..(out_y + 1) * w];
             for (out_x, cell) in out_row.iter_mut().enumerate() {
-                let (first_x, weights) = &weights_x[out_x];
+                let (first_x, weights) = weights_x.taps(out_x);
                 let mut sum = 0.0f32;
                 for (i, &weight) in weights.iter().enumerate() {
                     sum += in_row[first_x + i] * weight;

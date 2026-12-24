@@ -111,41 +111,31 @@ jobs:
 
             ---
 
-            ### What's new in v1.1.0
+            ### What's new in v1.2.0
 
-            #### ✨ Image matching
-            - **SubFramePath stem matching** — strip the extension from the mdoc `SubFramePath` filename and match against image filenames in the selected directory
-            - **Cut parameters apply to the SubFramePath stem** — `mdoc_prefix_cut` / `mdoc_suffix_cut` trim the `SubFramePath` filename stem; `image_prefix_cut` / `image_suffix_cut` trim each image filename stem. All zero = automatic matching
-            - **Extension-agnostic** — an mdoc recording `.eer`/`.tif` matches `.mrc` files
-            - **SIMD + parallel** — `memchr::memmem` substring search with `rayon` fan-out
+            #### 🚀 Background preview rendering
+            - **Render pool** — a persistent `nproc`-worker pool renders previews at full speed as soon as frames are discovered during the scan, independent of the frontend request rate or network speed
+            - **No duplicate rendering** — `GET /api/preview/{ts_id}/{frame_id}` and `POST /api/preview/{ts_id}/warm` only wait on the shared render job status
+            - **Disk cache reuse** — existing on-disk previews are loaded instead of re-rendered, so rescans with a populated preview directory finish in milliseconds
+            - **Streaming scan** — `POST /api/mdoc/scan` streams NDJSON (`status` → per-tilt-series lines → `done`); cards and loading placeholders appear as soon as each mdoc is parsed
+            - **Tilt-series-by-tilt-series loading** — the browser loads previews one tilt series at a time with batched IndexedDB reads/writes; no viewport lazy-loading or manual cache button
 
-            #### ⚡ Preview rendering
-            - **Lossless WebP previews by default** (`?format=webp`; `?format=png` still supported)
-            - **Single-encode pipeline** — preview bytes encoded once, reused for disk + memory caches
-            - **MRC single-slice read** — only slice 0 decoded, in parallel row-bands hitting `mrc` SIMD conversion kernels
-            - **Lanczos-3 anti-aliased resampling** replaces box averaging for binning
-            - **SIMD autocontrast** — `wide::f32x8` normalize + gamma + quantize, parallel over rows
-            - **Single-slice MRC only** — files with `nz != 1` are rejected with a clear error; the UI shows the error text
+            #### ⚡ Faster preview pipeline
+            - **Zero-copy MRC read** — reads the borrowed `DataView`; Float16 converts with `half`'s F16C/NEON slice kernels (parallel 64k chunks), integer modes convert in parallel
+            - **Faster Lanczos-3 resize** — flat `AxisWeights` buffers and a 4×`f32x8` vertical pass; binning weights also reused per row
+            - **Single encode + atomic writes** — unique temp file names avoid parallel write races
 
-            #### 🗂 Directories & frontend loading
-            - **`jwalk` parallel directory scanning** replaces `walkdir`
-            - **HTTP compression** — gzip/brotli for JSON/JS/CSS/HTML
-            - **Immutable static caching** — `/_next/static/*` gets one-year immutable cache headers
-            - **Faster startup validation** — batch IndexedDB transactions instead of per-frame transactions
-            - **WebP browser cache** — IndexedDB bumped to v3 with `_webp` key suffix
-
-            #### 🔧 Dependencies
-            - `mrc 0.8.0`, `jwalk 0.9.0`, `rayon 1`, `memchr 2`, `wide 1.8.0`
-            - `tower-http` compression features enabled
-            - Removed `walkdir`
+            #### 🧹 Cleanup & smaller frontend
+            - **Removed unused UI stack** — replaced `@base-ui/react` components with native elements; dropped `next-themes`, `shadcn`, `tw-animate-css`, unused Google fonts and unused UI files
+            - **Removed dead endpoints/APIs** — `batch-save`, `backup-delete`, `frame-mtimes`, `capabilities`, config-file endpoints and unused frontend exports
+            - **Dead code removal** — unused LRU `clear`, stale types and helpers
 
             #### 🧪 Testing
-            - Backend unit tests: matcher, single/multi-slice MRC reader, Lanczos-3 vs `image` crate reference, SIMD binning, encoders
-            - Bun-based E2E test with Playwright (WebP previews)
+            - Backend unit tests: matcher, single/multi-slice MRC reader, Lanczos-3 vs `image` crate reference, SIMD binning, encoders, render queue keys/dedup
+            - Bun-based E2E test with Playwright
             - Full release pipeline test script (`test.sh`)
 
             #### 📚 Documentation
-            - Updated README with new pipeline, matching rules and API query parameters
-            - Rewritten docs/CACHE_SYSTEM.md for WebP previews, format-aware caches and SIMD pipeline
+            - Updated README, docs/CACHE_SYSTEM.md, frontend README and AGENTS.md for Bun toolchain, streaming scan and background render pool
 
           files: ${{ env.TARBALL }}
