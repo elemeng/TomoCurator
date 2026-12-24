@@ -103,10 +103,4 @@ impl PngCache {
         );
         self.current_size += size;
     }
-
-    #[allow(dead_code)] // kept for future use (e.g. cache invalidation on config change)
-    pub fn clear(&mut self) {
-        self.cache.clear();
-        self.current_size = 0;
-    }
 }

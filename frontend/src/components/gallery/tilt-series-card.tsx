@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useAppState } from "@/lib/store";
 import type { Frame, TiltSeries } from "@/lib/types";
 import { Button } from "@/components/ui/button";
@@ -44,7 +44,6 @@ export function TiltSeriesCard({
   onDeletedFrameToggle,
 }: TiltSeriesCardProps) {
   const { getFrameSelection } = useAppState();
-  const [visibleFrames, setVisibleFrames] = useState<Set<string>>(new Set());
 
   // Parse mdoc DateTime format: "DD-Mon-YYYY HH:MM:SS" or "DD-Mon-YY HH:MM:SS" → epoch ms
   function parseMdocDateTime(dt: string): number {
@@ -84,15 +83,6 @@ export function TiltSeriesCard({
     ts.frames.filter((f) =>
       getFrameSelection(ts.mdocPath, f.zIndex, f.selected)
     ).length;
-
-  const isFrameVisible = useCallback(
-    (tsId: string, zIndex: number) => visibleFrames.has(`${tsId}_${zIndex}`),
-    [visibleFrames],
-  );
-
-  const setFrameVisible = useCallback((tsId: string, zIndex: number) => {
-    setVisibleFrames((prev) => new Set(prev).add(`${tsId}_${zIndex}`));
-  }, []);
 
   const hasDeleted = deletedFrames.length > 0;
 
@@ -173,8 +163,6 @@ export function TiltSeriesCard({
                   frame.selected,
                 )}
                 thumbSize={thumbSize}
-                isVisible={isFrameVisible(ts.id, frame.zIndex)}
-                onVisible={() => setFrameVisible(ts.id, frame.zIndex)}
                 onToggle={() => onFrameToggle(frame)}
               />
             ))}
@@ -210,8 +198,6 @@ export function TiltSeriesCard({
                     )}
                     thumbSize={thumbSize}
                     deleted={true}
-                    isVisible={true}
-                    onVisible={() => {}}
                     onToggle={() =>
                       onDeletedFrameToggle?.(
                         frame.zIndex,

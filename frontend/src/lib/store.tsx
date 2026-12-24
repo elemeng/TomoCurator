@@ -77,11 +77,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }, 1000);
   }, []);
 
+  // Debounce the localStorage write so streaming a scan (one setTiltSeries per
+  // parsed tilt series) does not serialize the whole list on every frame.
+  const persistTsRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const setTiltSeries = useCallback((series: TiltSeries[]) => {
     setTiltSeriesState(series);
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('ts_tiltSeries', JSON.stringify(series));
-    }
+    if (typeof localStorage === 'undefined') return;
+    if (persistTsRef.current) clearTimeout(persistTsRef.current);
+    persistTsRef.current = setTimeout(() => {
+      try {
+        localStorage.setItem('ts_tiltSeries', JSON.stringify(series));
+      } catch (e) {
+        console.warn("Failed to persist tilt series:", e);
+      }
+    }, 500);
   }, []);
 
   const setFrameSelection = useCallback(

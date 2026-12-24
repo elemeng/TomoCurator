@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { getPng, putPng } from "@/lib/cache";
-import { fetchPng } from "@/lib/api";
+import { useCallback, useSyncExternalStore } from "react";
+import { getPreviewEntry, previewStoreKey, subscribePreviews } from "@/lib/cache";
 import type { Frame } from "@/lib/types";
 import { Checkbox } from "@/components/ui/checkbox";
 
@@ -12,9 +11,7 @@ interface FrameThumbnailProps {
   isSelected: boolean;
   thumbSize: number;
   bin: number;
-  isVisible: boolean;
   deleted?: boolean;
-  onVisible: () => void;
   onToggle: () => void;
 }
 
@@ -24,92 +21,15 @@ export function FrameThumbnail({
   isSelected,
   thumbSize,
   bin,
-  isVisible,
   deleted,
-  onVisible,
   onToggle,
 }: FrameThumbnailProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [imgUrl, setImgUrl] = useState<string | null>(null);
-  const [isLoaded, setIsLoaded] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  // IntersectionObserver for lazy loading (skip for deleted frames)
-  useEffect(() => {
-    if (deleted) return; // deleted frames are always visible
-    const el = containerRef.current;
-    if (!el || isVisible) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            onVisible();
-            observer.unobserve(el);
-          }
-        }
-      },
-      { rootMargin: "1024px" },
-    );
-
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [isVisible, onVisible, deleted]);
-
-  // Load PNG when visible (only if frame has a valid mrc path)
-  useEffect(() => {
-    if (!isVisible || isLoaded) return;
-    // Skip frames with no matching mrc file on disk
-    if (!frame.mrcPath.startsWith("/")) return;
-
-    let cancelled = false;
-    let currentUrl: string | null = null;
-
-    const release = () => {
-      if (currentUrl) {
-        URL.revokeObjectURL(currentUrl);
-        currentUrl = null;
-      }
-    };
-
-    (async () => {
-      try {
-        const cached = await getPng(tsId, frame.zIndex, frame.mrcPath, bin);
-        if (cached) {
-          if (cancelled) return;
-          const url = URL.createObjectURL(cached.blob);
-          currentUrl = url;
-          setImgUrl(url);
-          setIsLoaded(true);
-        } else {
-          const result = await fetchPng(tsId, frame.zIndex, bin);
-          if (cancelled) return;
-          const url = URL.createObjectURL(result.blob);
-          currentUrl = url;
-          setImgUrl(url);
-          setIsLoaded(true);
-          await putPng(
-            tsId,
-            frame.zIndex,
-            result.blob,
-            frame.mrcPath,
-            result.pngMtime,
-            bin,
-          );
-        }
-      } catch (e) {
-        if (cancelled) return;
-        const message = e instanceof Error ? e.message : "Failed to load preview";
-        console.error(`Failed to load preview for ${tsId}/${frame.zIndex}:`, e);
-        setLoadError(message);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      release();
-    };
-  }, [isVisible, bin, tsId, frame.zIndex, frame.mrcPath, isLoaded]);
+  const key = previewStoreKey(tsId, frame.zIndex, bin);
+  const entry = useSyncExternalStore(
+    subscribePreviews,
+    () => getPreviewEntry(key),
+    () => getPreviewEntry(key),
+  );
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
@@ -125,9 +45,38 @@ export function FrameThumbnail({
       frame.angle.toFixed(1)
     }°%3C/text%3E%3C/svg%3E`;
 
+  let content;
+  if (entry.status === "error") {
+    content = (
+      <div
+        className="flex h-full w-full items-center justify-center overflow-hidden bg-destructive/10 p-1 text-center text-[10px] leading-tight text-destructive"
+        title={entry.message}
+      >
+        {entry.message}
+      </div>
+    );
+  } else if (entry.status === "ready") {
+    content = (
+      <img
+        src={entry.url}
+        alt={`${frame.angle.toFixed(1)}°`}
+        className="h-full w-full object-contain"
+      />
+    );
+  } else {
+    content = (
+      <div className="flex h-full w-full items-center justify-center bg-muted">
+        <img
+          src={placeholderSvg}
+          alt={`${frame.angle.toFixed(1)}°`}
+          className="h-full w-full object-contain opacity-60"
+        />
+      </div>
+    );
+  }
+
   return (
     <div
-      ref={containerRef}
       className={`inline-flex cursor-pointer flex-col items-center ${
         deleted ? "opacity-75" : ""
       }`}
@@ -137,30 +86,7 @@ export function FrameThumbnail({
         className={`p-1 ${deleted ? "rounded-md border-2 border-dashed border-pink-400" : ""}`}
         style={{ width: thumbSize, height: thumbSize }}
       >
-        {isVisible
-          ? (
-            loadError
-              ? (
-                <div
-                  className="flex h-full w-full items-center justify-center overflow-hidden bg-destructive/10 p-1 text-center text-[10px] leading-tight text-destructive"
-                  title={loadError}
-                >
-                  {loadError}
-                </div>
-              )
-              : (
-                <img
-                  src={imgUrl || placeholderSvg}
-                  alt={`${frame.angle.toFixed(1)}°`}
-                  className="h-full w-full object-contain"
-                />
-              )
-          )
-          : (
-            <div className="flex h-full w-full items-center justify-center bg-muted">
-              <span className="text-xs text-muted-foreground">Loading...</span>
-            </div>
-          )}
+        {content}
       </figure>
       <div className="flex items-center gap-2 px-2 py-1">
         <span className="text-xs font-medium">{frame.angle.toFixed(1)}°</span>

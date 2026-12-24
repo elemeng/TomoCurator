@@ -7,7 +7,6 @@ export interface Frame {
   angle: number;
   mrcPath: string;
   selected: boolean;
-  mrcMtime: number;
   dateTime: string;
 }
 
@@ -33,15 +32,6 @@ export interface ScanConfig {
 /** Selection state: Map<mdocPath, Map<zIndex, boolean>> */
 export type SelectionState = Map<string, Map<number, boolean>>;
 
-/** Preview cache item (WebP by default) */
-export interface PngCacheItem {
-  data: Blob;
-  timestamp: number;
-  size: number;
-  mrcPath: string;
-  pngMtime: number;
-}
-
 /** Result from saveAll API */
 export interface SaveAllResult {
   success: boolean;
@@ -49,12 +39,4 @@ export interface SaveAllResult {
   failed: string[];
   deleted: string[];
   message: string;
-}
-
-/** Cache progress info */
-export interface CacheProgress {
-  cached: number;
-  total: number;
-  currentTs: string;
-  currentFrame: number;
 }

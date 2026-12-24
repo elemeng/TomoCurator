@@ -73,33 +73,3 @@ pub struct SaveAllResponse {
 pub struct DeleteAllRequest {
     pub mdoc_paths: Vec<String>,
 }
-
-/// Request for batch saving a single mdoc.
-#[derive(Debug, Deserialize)]
-pub struct BatchSaveRequest {
-    pub mdoc_path: String,
-    /// zIndex -> selected
-    pub selections: std::collections::HashMap<i32, bool>,
-}
-
-/// Response from batch save operation.
-#[derive(Debug, Serialize)]
-pub struct BatchSaveResponse {
-    pub success: bool,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub backup_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub updated_tilt_series: Option<TiltSeries>,
-}
-
-/// Response from backup-delete operation.
-#[derive(Debug, Serialize)]
-pub struct BackupDeleteResponse {
-    pub success: bool,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub backup_path: Option<String>,
-}
-
-

@@ -123,6 +123,11 @@ impl ImageMatcher {
         self.files.sort_by(|a, b| a.1.cmp(&b.1));
     }
 
+    /// Number of indexed image files.
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
     /// Match an mdoc `SubFramePath` to an image file in `image_dir`.
     ///
     /// Search uses a SIMD-accelerated substring finder (`memchr::memmem`) and

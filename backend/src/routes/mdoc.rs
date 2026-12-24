@@ -4,16 +4,16 @@ use axum::{
     extract::Path as AxumPath,
     Json,
 };
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::mdoc::parser::parse_mdoc_file;
 use crate::mdoc::writer::{create_timestamped_backup, write_mdoc_with_selections};
+use crate::image::encoder::ImageFormat;
 use crate::matcher::cut_match::{CutParams, ImageMatcher};
 use crate::models::types::{
-    BatchSaveRequest, BatchSaveResponse, BackupDeleteResponse, DeleteAllRequest,
-    SaveAllRequest, SaveAllResponse, ScanConfig, TiltSeries,
+    DeleteAllRequest, SaveAllRequest, SaveAllResponse, ScanConfig, TiltSeries,
 };
+use crate::render;
 use crate::state::project_state::PROJECT_STATE;
 
 pub fn router() -> axum::Router {
@@ -23,28 +23,19 @@ pub fn router() -> axum::Router {
         .route("/{ts_id}", axum::routing::get(get_tilt_series))
         .route("/save-all", axum::routing::post(save_all))
         .route("/delete-all", axum::routing::post(delete_all))
-        .route("/batch-save", axum::routing::post(batch_save))
-        .route("/backup-delete", axum::routing::post(backup_delete))
 }
 
-async fn scan_project(Json(config): Json<ScanConfig>) -> Result<Json<Value>, (axum::http::StatusCode, String)> {
+async fn scan_project(
+    Json(config): Json<ScanConfig>,
+) -> Result<axum::response::Response, (axum::http::StatusCode, String)> {
+    use axum::body::Body;
+    use axum::http::header;
+    use axum::response::IntoResponse;
+
     tracing::info!("Scanning project: {:?}", config);
 
-    PROJECT_STATE.set_config(config.clone()).await;
-
-    // Build image matcher cache
-    let mut matcher = ImageMatcher::new(
-        &config.image_dir,
-        CutParams::from_i32(
-            config.mdoc_prefix_cut,
-            config.mdoc_suffix_cut,
-            config.image_prefix_cut,
-            config.image_suffix_cut,
-        ),
-    );
-    matcher.build_cache();
-
-    // Scan for mdoc files
+    // Validate the mdoc directory before streaming starts so a missing
+    // directory still yields a proper HTTP 404.
     let mdoc_dir = Path::new(&config.mdoc_dir);
     if !mdoc_dir.exists() {
         return Err((
@@ -53,35 +44,117 @@ async fn scan_project(Json(config): Json<ScanConfig>) -> Result<Json<Value>, (ax
         ));
     }
 
-    let mut tilt_series: Vec<TiltSeries> = Vec::new();
+    PROJECT_STATE.set_config(config.clone()).await;
 
-    let walker = jwalk::WalkDir::new(mdoc_dir)
-        .max_depth(10)
-        .skip_hidden(false)
-        .sort(true);
-    for entry in walker.into_iter().filter_map(|e| e.ok()) {
-        if entry.file_type().is_file() {
+    // A new scan starts a fresh render queue: drop any leftover jobs from the
+    // previous project.
+    render::reset();
+
+    // The walk and parse run on a blocking thread; each parsed tilt series is
+    // pushed to the frontend immediately as one NDJSON line (so the UI can show
+    // TS cards + placeholders while the rest of the scan is still running).
+    let (tx, rx) = tokio::sync::mpsc::channel::<String>(64);
+    let scan_config = config.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let status = |phase: &str, detail: serde_json::Value| {
+            serde_json::to_string(&serde_json::json!({
+                "type": "status",
+                "phase": phase,
+                "detail": detail,
+            }))
+            .unwrap_or_default()
+        };
+        let _ = tx.blocking_send(status("indexing-images", serde_json::json!({})));
+
+        let mut matcher = ImageMatcher::new(
+            &scan_config.image_dir,
+            CutParams::from_i32(
+                scan_config.mdoc_prefix_cut,
+                scan_config.mdoc_suffix_cut,
+                scan_config.image_prefix_cut,
+                scan_config.image_suffix_cut,
+            ),
+        );
+        matcher.build_cache();
+        let _ = tx.blocking_send(status(
+            "scanning-mdocs",
+            serde_json::json!({ "images": matcher.len() }),
+        ));
+
+        let mut found = 0usize;
+        let walker = jwalk::WalkDir::new(Path::new(&scan_config.mdoc_dir))
+            .max_depth(10)
+            .skip_hidden(false)
+            .sort(true);
+        for entry in walker.into_iter().filter_map(|e| e.ok()) {
+            if !entry.file_type().is_file() {
+                continue;
+            }
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("mdoc") {
-                match parse_mdoc_file(&path.to_string_lossy(), &matcher) {
-                    Ok(ts) => {
-                        PROJECT_STATE.add_tilt_series(ts.clone()).await;
-                        tilt_series.push(ts);
+            if path.extension().and_then(|e| e.to_str()) != Some("mdoc") {
+                continue;
+            }
+            match parse_mdoc_file(&path.to_string_lossy(), &matcher) {
+                Ok(ts) => {
+                    found += 1;
+                    // Feed the background renderer immediately: frames start
+                    // rendering at full speed as soon as they are discovered.
+                    render::enqueue_tilt_series(
+                        &ts,
+                        Some(&scan_config.png_dir),
+                        8,
+                        ImageFormat::WebP,
+                    );
+                    let line = serde_json::to_string(&serde_json::json!({
+                        "type": "tiltSeries",
+                        "tiltSeries": ts,
+                    }))
+                    .unwrap_or_default();
+                    if tx.blocking_send(line).is_err() {
+                        return; // client disconnected
                     }
-                    Err(e) => {
-                        tracing::warn!("Failed to parse {}: {}", path.display(), e);
-                    }
+                }
+                Err(e) => {
+                    tracing::warn!("Failed to parse {}: {}", path.display(), e);
                 }
             }
         }
-    }
 
-    tracing::info!("Found {} tilt series", tilt_series.len());
+        tracing::info!("Found {} tilt series", found);
+        let done = serde_json::to_string(&serde_json::json!({
+            "type": "done",
+            "total": found,
+        }))
+        .unwrap_or_default();
+        let _ = tx.blocking_send(done);
+    });
 
-    Ok(Json(json!({
-        "tiltSeries": tilt_series,
-        "total": tilt_series.len()
-    })))
+    // Stream each line to the client; as a side effect also register the
+    // parsed tilt series in the in-memory project state (for /list and
+    // /{ts_id}) before yielding it.
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        let line = rx.recv().await?;
+        if let Ok(value) = serde_json::from_str::<Value>(&line)
+            && value.get("type").and_then(|v| v.as_str()) == Some("tiltSeries")
+            && let Ok(ts) = serde_json::from_value::<TiltSeries>(
+                value.get("tiltSeries").cloned().unwrap_or(Value::Null),
+            )
+        {
+            PROJECT_STATE.add_tilt_series(ts).await;
+        }
+        Some((Ok::<_, std::convert::Infallible>(format!("{line}\n")), rx))
+    });
+
+    // `.fuse()` makes repeated polls after termination return `None` instead
+    // of re-polling the completed `unfold` future (which panics).
+    use futures_util::StreamExt;
+    let body = Body::from_stream(stream.fuse());
+    Ok((
+        [(header::CONTENT_TYPE, "application/x-ndjson")],
+        body,
+    )
+        .into_response())
 }
 
 async fn list_tilt_series() -> Json<Vec<TiltSeries>> {
@@ -192,83 +265,4 @@ async fn delete_all(Json(request): Json<DeleteAllRequest>) -> Json<Value> {
         "failed": failed,
         "message": format!("Deleted {} mdoc files, {} failed", deleted.len(), failed.len())
     }))
-}
-
-async fn batch_save(Json(request): Json<BatchSaveRequest>) -> Result<Json<BatchSaveResponse>, (axum::http::StatusCode, String)> {
-    let ts = PROJECT_STATE
-        .list_tilt_series()
-        .await
-        .into_iter()
-        .find(|t| t.mdoc_path == request.mdoc_path);
-
-    let ts = ts.ok_or_else(|| {
-        (
-            axum::http::StatusCode::NOT_FOUND,
-            format!("tilt series not found: {}", request.mdoc_path),
-        )
-    })?;
-
-    match write_mdoc_with_selections(&request.mdoc_path, &request.selections) {
-        Ok(backup_path) => {
-            PROJECT_STATE
-                .update_tilt_series_frames(&request.mdoc_path, &request.selections)
-                .await
-                .map_err(|e| {
-                    (
-                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("state update failed: {e}"),
-                    )
-                })?;
-
-            let updated_ts = PROJECT_STATE.get_tilt_series(&ts.id).await;
-
-            Ok(Json(BatchSaveResponse {
-                success: true,
-                message: format!("Saved {} frame selections", request.selections.len()),
-                backup_path: Some(backup_path),
-                updated_tilt_series: updated_ts,
-            }))
-        }
-        Err(e) => Err((
-            axum::http::StatusCode::CONFLICT,
-            format!("save failed: {e}"),
-        )),
-    }
-}
-
-async fn backup_delete(Json(request): Json<BackupDeleteRequest>) -> Result<Json<BackupDeleteResponse>, (axum::http::StatusCode, String)> {
-    let mdoc_path = Path::new(&request.mdoc_path);
-    if !mdoc_path.exists() {
-        return Err((
-            axum::http::StatusCode::NOT_FOUND,
-            format!("mdoc file not found: {}", request.mdoc_path),
-        ));
-    }
-
-    let backup = create_timestamped_backup(mdoc_path).map_err(|e| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!("backup failed: {e}"),
-        )
-    })?;
-
-    std::fs::remove_file(mdoc_path).map_err(|e| {
-        (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!("delete failed: {e}"),
-        )
-    })?;
-
-    PROJECT_STATE.remove_tilt_series_by_mdoc_path(&request.mdoc_path).await;
-
-    Ok(Json(BackupDeleteResponse {
-        success: true,
-        message: format!("Backed up and deleted {}", request.mdoc_path),
-        backup_path: Some(backup.to_string_lossy().to_string()),
-    }))
-}
-
-#[derive(Deserialize)]
-struct BackupDeleteRequest {
-    mdoc_path: String,
 }

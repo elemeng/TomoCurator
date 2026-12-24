@@ -142,7 +142,10 @@ export function ScanDialog({ open, onOpenChange, onScan }: ScanDialogProps) {
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent
+          className="sm:max-w-lg"
+          onClose={() => onOpenChange(false)}
+        >
           <DialogHeader>
             <DialogTitle>Scan Project Directory</DialogTitle>
           </DialogHeader>

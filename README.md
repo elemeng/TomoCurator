@@ -108,6 +108,8 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 - **Binning Control** — Adjust preview binning (1x, 2x, 4x, 8x) from the toolbar, with Lanczos-3 anti-aliased resampling
 - **Sorting** — Sort frames by tilt angle (ascending) or by acquisition time (DateTime from mdoc)
 - **Deleted Frame Recovery** — "Show Deleted" toggle reveals removed frames with a pink dashed outline; re-select and save to restore
+- **Automatic Preview Rendering** — Scanning immediately feeds frames into a backend render pool that renders previews at full speed independently of the frontend; the browser loads them one tilt series at a time and caches them. No viewport lazy-loading or manual cache button
+- **Streaming Scan** — The scan endpoint streams results as NDJSON: each tilt series card appears with loading placeholders as soon as its mdoc is parsed
 - **Image Matching** — Automatic extension-agnostic matching from each mdoc SubFramePath filename stem (extension stripped) to image filenames in the chosen directory, with optional prefix/suffix cuts on the SubFramePath stem and image filename stem. Zero cuts means fully automatic matching.
 - **Single-Slice MRC** — Only single-slice MRC files (`nz = 1`) are accepted; multi-slice volumes are rejected with a clear error message
 - **High Performance** — Lossless WebP previews (PNG still available), LRU preview caching (2GB), in-flight request deduplication, parallel SIMD image pipeline, parallel directory scanning (jwalk), parallel SIMD substring matching (memchr + rayon), HTTP compression (gzip/brotli), immutable static asset caching
@@ -121,22 +123,15 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/api/mdoc/scan` | Scan directory for mdoc files |
+| POST | `/api/mdoc/scan` | Scan directory for mdoc files (streams NDJSON per tilt series; shows cards as soon as parsed) |
 | GET | `/api/mdoc/list` | List all tilt series |
 | GET | `/api/mdoc/{ts_id}` | Get specific tilt series |
 | POST | `/api/mdoc/save-all` | Save frame selections for multiple mdocs |
 | POST | `/api/mdoc/delete-all` | Delete mdoc files (with timestamped backup) |
-| POST | `/api/mdoc/batch-save` | Save frame selections for a single mdoc |
-| POST | `/api/mdoc/backup-delete` | Backup and delete a single mdoc |
+| POST | `/api/preview/{ts_id}/warm?bin=8&format=webp` | Wait for the render pool to finish all previews of a tilt series; returns per-frame mtimes and errors |
 | GET | `/api/preview/{ts_id}/{frame_id}?bin=8&format=webp` | Get preview of a frame. `format=webp` (default) or `format=png` |
-| GET | `/api/preview/{ts_id}/frame-mtimes?bin=8&format=webp` | Get disk mtimes for all frames (format-aware) |
-| GET | `/api/preview/capabilities` | Preview generation options |
 | GET | `/api/files/user-home` | User home directory |
 | GET | `/api/files/list?path=/data` | List directory contents |
-| POST | `/api/files/save-config` | Save scan configuration |
-| GET | `/api/files/load-config?filename=...` | Load scan configuration |
-| GET | `/api/files/list-configs` | List saved configurations |
-| DELETE | `/api/files/delete-config?filename=...` | Delete saved configuration |
 | GET | `/health` | Health check |
 
 ---
@@ -187,6 +182,7 @@ Open http://localhost:3000 (Next.js dev server with hot reload).
 | `FRONTEND_DIR` | `./frontend` | Path to static frontend files |
 | `CORS_ORIGIN` | (any) | Restrict CORS to a specific origin (e.g. `http://localhost:3000`) |
 | `NEXT_PUBLIC_API_BASE` | (empty) | Dev-mode API base URL (frontend) |
+| `PREVIEW_WORKERS` | `nproc` (min 2) | Number of background preview render workers |
 
 ### Project structure
 

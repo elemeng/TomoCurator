@@ -10,6 +10,7 @@ mod image;
 mod matcher;
 mod mdoc;
 mod models;
+mod render;
 mod routes;
 mod state;
 

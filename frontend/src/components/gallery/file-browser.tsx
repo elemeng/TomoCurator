@@ -111,7 +111,10 @@ export function FileBrowser({ open, onOpenChange, onSelect, initialPath, title }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl h-[600px] flex flex-col p-0 gap-0">
+      <DialogContent
+        className="max-w-2xl h-[600px] flex flex-col p-0 gap-0"
+        onClose={() => onOpenChange(false)}
+      >
         <DialogHeader className="p-4 pb-0">
           <DialogTitle>{title || 'Select Directory'}</DialogTitle>
         </DialogHeader>
