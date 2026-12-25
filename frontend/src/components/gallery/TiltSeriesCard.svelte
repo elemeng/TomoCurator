@@ -125,7 +125,7 @@
   {#if isExpanded}
     <div class="px-[var(--space-4)] pb-[var(--space-4)]">
       <div
-        class="grid gap-[var(--space-2)] [content-visibility:auto] [contain-intrinsic-size:auto_160px]"
+        class="grid gap-[var(--space-2)]"
         style="grid-template-columns: repeat(auto-fill, minmax(var(--thumb-size, 128px), 1fr))"
       >
         {#each sortedFrames as frame (frame.zIndex)}
