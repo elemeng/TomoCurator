@@ -1,5 +1,5 @@
 <!-- BEGIN:nextjs-agent-rules -->
-# Frontend Toolchain: Bun + Next.js 16
+# Frontend Toolchain: Bun + Vite + Svelte 5 + daisyUI 5
 
 ## Runtime
 
@@ -13,30 +13,31 @@
 | Action | Command |
 |--------|---------|
 | Install deps | `bun install` |
-| Dev server | `bun run dev` |
-| Production build | `bun run build` (static export to `out/`) |
+| Dev server | `bun run dev` (Vite on 5173, proxies `/api` to `http://localhost:8088`) |
+| Production build | `bun run build` (static bundle to `dist/`) |
+| Type check | `bun run check` (`svelte-check`) |
 | Script runner | `bun run <script>` (reads `package.json` scripts) |
-| Lint | `bun run lint` |
 
 ## Configuration
 
-- **`package.json`** — dependencies and scripts (`dev`, `build`, `lint`), `packageManager: bun@1.3.14`
-- `backend/frontend-dist/` — the **built** frontend (`frontend/out` copy) embedded into the backend crate at compile time. It is tracked in git so `cargo publish` ships compiled assets; refresh it after every frontend build (`cp -r frontend/out/* backend/frontend-dist/`)
-- **`bun.lock`** — dependency lockfile
-- **`next.config.mjs`** — Next.js config (static export mode: `output: "export"`)
+- **`package.json`** — dependencies and scripts (`dev`, `build`, `check`), `packageManager: bun@1.3.14`
+- **`vite.config.ts`** — Vite + `@sveltejs/vite-plugin-svelte` + `@tailwindcss/vite`, aliases `$lib` / `$components`, dev proxy `/api -> :8088`, build output `dist/`
+- **`src/app.css`** — Tailwind 4 import, daisyUI 5 theme blocks (dark/light), semantic CSS variables, compact NumberField / player overflow rules
+- `backend/frontend-dist/` — the **built** frontend (`frontend/dist` copy) embedded into the backend crate at compile time. It is tracked in git so `cargo publish` ships compiled assets; refresh it after every frontend build (`cp -r frontend/dist/* backend/frontend-dist/`)
 - **`node_modules/`** — managed by `bun install`
 - The root `package.json` / `bun.lock` only exist for the Playwright-based E2E test (`bun run e2e`); the frontend has its own `frontend/package.json` + `frontend/bun.lock`.
-- **`tsconfig.json`** — TypeScript config (Next.js + `@/*` path alias)
+- **`tsconfig.json`** — TypeScript config (`$lib/*` -> `src/lib/*`, `$components/*` -> `src/components/*`)
+- **State**: module-level runes stores (`src/lib/selection.svelte.ts`: `SvelteMap` keyed per frame -> toggling one thumbnail updates only that checkbox + its card count; `src/lib/cache.ts`: `SvelteMap` preview store per key). No React, no Motion, no Radix; icons are inlined SVG paths in `src/lib/icons.ts`.
 
 ## API Calls
 
 - Frontend uses **relative API paths** (`/api/mdoc/scan`, `/api/preview/...`)
-- In dev mode, set `NEXT_PUBLIC_API_BASE=http://localhost:8000` in `.env.local`
-- In production, the Rust backend serves both the API and the static frontend on one port
+- In dev mode Vite proxies `/api` to `VITE_API_TARGET` (default `http://localhost:8088`), so no API base config is needed
+- In production, the Rust backend serves both the API and the static frontend on one port; Vite's hashed `assets/*` get immutable caching (`backend/src/frontend.rs`, `main.rs`), and `resolve_frontend` only treats a `frontend/` dir as built when it contains `index.html` + `assets/`
 
 ## Deployment
 
-- Build the frontend into `backend/frontend-dist/`, then `cargo build --release` (or `--target x86_64-unknown-linux-musl` for a fully static binary)
+- Build the frontend (`bun run build` -> `frontend/dist`) into `backend/frontend-dist/`, then `cargo build --release` (or `--target x86_64-unknown-linux-musl` for a fully static binary)
 - The binary is fully self-contained (frontend embedded) — no Rust, Bun, or Node needed on the target machine
 - Local build helper: `./build.sh` — frontend build → copy to `backend/frontend-dist` → `cargo build --release --target x86_64-unknown-linux-musl`, producing a fully static binary at `backend/target/x86_64-unknown-linux-musl/release/tomocurator` (default; `--host` builds against host glibc)
 - CI (`.github/workflows/release.yml`) builds the frontend, embeds it, compiles the musl binary and packages it as the release tarball

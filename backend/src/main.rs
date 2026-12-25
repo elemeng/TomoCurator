@@ -192,7 +192,7 @@ async fn no_frontend() -> Response {
 }
 
 /// Add cache headers for static frontend assets:
-/// - `/_next/static/*` files are content-hashed → immutable one-year cache.
+/// - `/assets/*` files are content-hashed (Vite) → immutable one-year cache.
 /// - HTML/root responses stay revalidateable so new releases take effect.
 async fn add_cache_headers(
     request: axum::extract::Request,
@@ -203,9 +203,9 @@ async fn add_cache_headers(
     let path = request.uri().path().to_string();
     let mut response = next.run(request).await;
 
-    let cache_value = if path.starts_with("/_next/static/") {
+    let cache_value = if path.starts_with("/assets/") {
         Some("public, max-age=31536000, immutable")
-    } else if path.starts_with("/_next/") || path.starts_with("/api/") {
+    } else if path.starts_with("/api/") {
         None
     } else {
         Some("public, max-age=0, must-revalidate")

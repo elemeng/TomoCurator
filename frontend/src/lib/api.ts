@@ -5,19 +5,12 @@ import type {
   TiltSeries,
 } from "./types";
 
-// API base URL — empty = same origin (production, backend serves frontend)
-// Set NEXT_PUBLIC_API_BASE for dev mode (e.g. http://localhost:8000)
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
+// Empty = same origin (production, backend serves frontend; dev via Vite proxy).
+const API_BASE = import.meta.env.VITE_API_BASE || "";
 
 // ==================== Project / Scan ====================
 
-/** Scan a project directory for mdoc files.
- *
- * The backend streams the scan as NDJSON: one `{type:"tiltSeries", tiltSeries}`
- * line per parsed mdoc (so callers can display cards + placeholders while the
- * scan is still running), followed by `{type:"done", total}`. Older backends
- * returning a single JSON object are still handled.
- */
+/** Scan a project directory for mdoc files (NDJSON stream: one tiltSeries per line). */
 export interface ScanStatus {
   phase: "scanning-mdocs";
   detail?: Record<string, unknown>;
@@ -42,9 +35,7 @@ export async function scanProject(
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.includes("ndjson") || !response.body) {
     const data = await response.json();
-    // Handle both camelCase and snake_case responses
-    const series: TiltSeries[] =
-      data.tilt_series || data.tiltSeries || [];
+    const series: TiltSeries[] = data.tilt_series || data.tiltSeries || [];
     for (const ts of series) onTiltSeries?.(ts);
     return series;
   }
@@ -100,7 +91,6 @@ export async function listTiltSeries(): Promise<TiltSeries[]> {
 
 // ==================== File Browser ====================
 
-/** Get user home directory */
 export async function fetchUserHome(): Promise<string> {
   const response = await fetch(`${API_BASE}/api/files/user-home`);
   if (!response.ok) throw new Error("Failed to fetch user home");
@@ -108,7 +98,6 @@ export async function fetchUserHome(): Promise<string> {
   return data.home;
 }
 
-/** List directory contents */
 export async function listDirectory(
   path: string,
 ): Promise<{ name: string; type: "dir" | "file" }[]> {
@@ -122,10 +111,8 @@ export async function listDirectory(
 
 // ==================== Preview ====================
 
-/** Preferred preview image format (lossless WebP is much smaller/faster than PNG). */
 export const PREVIEW_FORMAT = "webp";
 
-/** Fetch a preview image for a frame, returning the blob and its disk cache mtime. */
 export async function fetchPng(
   tsId: string,
   zIndex: number,
@@ -147,13 +134,6 @@ export async function fetchPng(
 
 // ==================== Save / Delete ====================
 
-/** Save all mdoc changes.
- *  Builds the selections payload from the current effective frame state
- *  (original frame.selected + any user overrides in selectionsState).
- *  This ensures auto-unselected frames (e.g. missing MRC files) are saved.
- *  Frames of a whole deleted tilt series are skipped here and removed by
- *  `/delete-all`; both endpoints report mdocs deleted during the save
- *  (all frames deselected). */
 export async function saveAll(
   tiltSeries: TiltSeries[],
   selectionsState: SelectionState,
@@ -161,9 +141,6 @@ export async function saveAll(
 ): Promise<SaveAllResult> {
   const deletedSet = new Set(deletePaths ?? []);
 
-  // Build selections payload from the current effective frame state.
-  // For each TS, compute the effective selection for every frame by
-  // combining the original frame.selected with any user overrides.
   const selectionsPayload: Record<string, Record<number, boolean>> = {};
 
   for (const ts of tiltSeries) {
@@ -177,7 +154,6 @@ export async function saveAll(
     selectionsPayload[ts.mdocPath] = effective;
   }
 
-  // Send save request
   const response = await fetch(`${API_BASE}/api/mdoc/save-all`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -191,7 +167,6 @@ export async function saveAll(
 
   const saveResult = await response.json();
 
-  // Handle deletions if any
   let deleteResult = { deleted: [] as string[], failed: [] as string[] };
   let deleteOk = true;
   if (deletePaths && deletePaths.length > 0) {

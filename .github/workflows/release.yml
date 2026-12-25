@@ -45,7 +45,7 @@ jobs:
         run: |
           rm -rf backend/frontend-dist
           mkdir -p backend/frontend-dist
-          cp -r frontend/out/* backend/frontend-dist/
+          cp -r frontend/dist/* backend/frontend-dist/
 
       - name: Build Rust backend (fully static musl, frontend embedded)
         working-directory: ./backend

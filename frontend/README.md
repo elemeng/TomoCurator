@@ -1,41 +1,40 @@
-# TomoCurator Frontend
+# TomoCurator UI
 
-Next.js 16 (App Router, static export) + React 19 + ARC UI components/tokens + Tailwind CSS 4 frontend for **CryoET Tilt Series Curator**.
+Vite + Svelte 5 (runes) + Tailwind CSS 4 + daisyUI 5 frontend for TomoCurator.
 
-Run with **Bun** (see `../AGENTS.md`). Dependencies are declared in `package.json` and pinned in `bun.lock`; run `bun install` to restore `node_modules`.
-
-## Development
-
-```bash
-# Backend API on port 8088 (see ../backend)
-cd ../backend && cargo run
-
-# Frontend dev server on port 3000, proxying API calls to the backend
-cd ../frontend
-bun install
-NEXT_PUBLIC_API_BASE=http://localhost:8088 bun run dev
-```
-
-Open http://localhost:3000.
-
-## Build
+## Scripts
 
 ```bash
 bun install
-bun run build   # static export to out/
+bun run dev      # Vite dev server on :5173, proxies /api -> http://localhost:8088
+bun run build    # static bundle -> dist/
+bun run check    # svelte-check (TypeScript)
 ```
 
-In production the Rust backend serves `out/` and the API from a single port.
+## Layout
 
-## Structure
+```
+src/
+  main.ts, App.svelte        entry; mounts Gallery + ToastHost
+  app.css                    Tailwind 4 / daisyUI 5 themes + semantic tokens
+  lib/
+    types.ts, frames.ts      shared types + timestamp parsing/sorting
+    api.ts                   fetch wrappers (scan stream, list, preview, saveAll)
+    cache.ts                 preview store (SvelteMap per key) + memory/IndexedDB cache
+    selection.svelte.ts      fine-grained per-frame selection store (SvelteMap)
+    store.svelte.ts          tilt series list + persistence/hydration
+    preview-progress.svelte.ts  isolated load-progress store
+    toast.svelte.ts          toast queue
+    icons.ts                 inlined SVG icon paths (no icon library runtime)
+  components/
+    gallery/                 Gallery, TiltSeriesCard, FrameThumbnail, ScanDialog,
+                             FileBrowser, PreviewLoadProgress
+    player/                  PlayerView, MainImage, PlayerThumb, FrameStatus, ShortcutsHelp
+    ui/                      Button, Modal, NumberField, Kbd, Logo, ThemeToggle,
+                             ToastHost, EmptyState, Icon
+```
 
-- `src/app/` — Next.js App Router layout and page
-- `src/components/gallery/` — gallery, tilt series cards, frame thumbnails, scan dialog, file browser
-- `src/components/player/` — player mode (tilt series list, main display, thumbnail strip, playback overlay, shortcuts help)
-- `src/lib/frames.ts` — frame sorting helpers (angle / acquisition time)
-- `src/components/arc/` — free ARC UI components installed from the `@uiarc` registry (animated-counter, badge, button, checkbox, dialog, empty-state, input, kbd, number-field, popover, progress, search-field, segmented-control, select, slider, theme-switch, toast-stack), plus `foundation.css` design tokens
-- `src/components/ui/` — theme toggle and toast bridge over ARC UI
-- `src/lib/api.ts` — API client (preview format constant `PREVIEW_FORMAT = "webp"`)
-- `src/lib/cache.ts` — preview store + cache (memory LRU + IndexedDB, WebP) and TS-by-TS prefetch (`loadTiltSeriesPreviews`)
-- `src/lib/store.tsx` — React context state, localStorage persistence
-- `src/lib/types.ts` — shared TypeScript types
+## Notes
+
+- Only single-slice MRC previews are served by the backend; the UI fetches WebP previews per frame (`/api/preview/{ts}/{z}?bin=..&format=webp`) and caches them in memory + IndexedDB.
+- `bun run build` outputs `dist/`; `../build.sh` copies it to `../backend/frontend-dist/` before compiling the Rust binary.

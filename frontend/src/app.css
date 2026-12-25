@@ -1,0 +1,273 @@
+@import "tailwindcss";
+
+@plugin "daisyui" {
+  themes: false;
+}
+
+@plugin "daisyui/theme" {
+  name: "dark";
+  default: true;
+  prefersdark: true;
+  color-scheme: dark;
+  --color-base-100: oklch(19.5% 0.002 286);
+  --color-base-200: oklch(16.5% 0.002 286);
+  --color-base-300: oklch(23.5% 0.002 286);
+  --color-base-content: oklch(94% 0 0);
+  --color-primary: oklch(60% 0.19 258);
+  --color-primary-content: oklch(100% 0 0);
+  --color-secondary: oklch(23.5% 0.002 286);
+  --color-secondary-content: oklch(94% 0 0);
+  --color-accent: oklch(72% 0.17 257);
+  --color-accent-content: oklch(16% 0 0);
+  --color-neutral: oklch(21.5% 0.002 286);
+  --color-neutral-content: oklch(94% 0 0);
+  --color-info: oklch(72% 0.17 257);
+  --color-info-content: oklch(16% 0 0);
+  --color-success: oklch(78% 0.175 150);
+  --color-success-content: oklch(16% 0 0);
+  --color-warning: oklch(84% 0.16 78);
+  --color-warning-content: oklch(22% 0.01 78);
+  --color-error: oklch(72% 0.18 23);
+  --color-error-content: oklch(100% 0 0);
+  --radius-selector: 0.5rem;
+  --radius-field: 0.625rem;
+  --radius-box: 1rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+@plugin "daisyui/theme" {
+  name: "light";
+  default: false;
+  prefersdark: false;
+  color-scheme: light;
+  --color-base-100: oklch(100% 0 0);
+  --color-base-200: oklch(99.2% 0 0);
+  --color-base-300: oklch(97.2% 0 0);
+  --color-base-content: oklch(20.5% 0 0);
+  --color-primary: oklch(54% 0.2 259);
+  --color-primary-content: oklch(100% 0 0);
+  --color-secondary: oklch(97.2% 0 0);
+  --color-secondary-content: oklch(20.5% 0 0);
+  --color-accent: oklch(54% 0.2 259);
+  --color-accent-content: oklch(100% 0 0);
+  --color-neutral: oklch(95.8% 0 0);
+  --color-neutral-content: oklch(20.5% 0 0);
+  --color-info: oklch(54% 0.2 259);
+  --color-info-content: oklch(100% 0 0);
+  --color-success: oklch(52% 0.165 150);
+  --color-success-content: oklch(100% 0 0);
+  --color-warning: oklch(57% 0.15 68);
+  --color-warning-content: oklch(100% 0 0);
+  --color-error: oklch(54% 0.21 25);
+  --color-error-content: oklch(100% 0 0);
+  --radius-selector: 0.5rem;
+  --radius-field: 0.625rem;
+  --radius-box: 1rem;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+/* ARC-derived semantic tokens. Keep `--border` free: daisyUI owns it as a
+   border width. Custom borders use `--line` / `--line-strong`. */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: oklch(16.5% 0.002 286);
+  --surface: oklch(19.5% 0.002 286);
+  --surface-raised: oklch(21.5% 0.002 286);
+  --surface-muted: oklch(23.5% 0.002 286);
+  --foreground: oklch(94% 0 0);
+  --text-secondary: oklch(77% 0 0);
+  --text-muted: oklch(67% 0 0);
+  --line: oklch(26.5% 0.002 286);
+  --line-strong: oklch(33% 0.002 286);
+  --accent: oklch(60% 0.19 258);
+  --accent-foreground: oklch(100% 0 0);
+  --link-accent: oklch(72% 0.17 257);
+  --accent-soft: color-mix(in oklab, var(--link-accent) 14%, var(--surface));
+  --accent-soft-hover: color-mix(in oklab, var(--link-accent) 20%, var(--surface));
+  --success: oklch(78% 0.175 150);
+  --warning: oklch(84% 0.16 78);
+  --danger: oklch(72% 0.18 23);
+  --info: var(--link-accent);
+  --tone-rose: oklch(71% 0.155 8);
+  --control-track: oklch(31% 0 0);
+  --shadow-floating: 0 18px 44px -10px oklch(0% 0 0 / 0.6), 0 0 0 1px oklch(100% 0 0 / 0.04);
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --radius-control: 0.875rem;
+  --radius-panel: 1.25rem;
+  --radius-sm: 0.5rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --background: oklch(99.2% 0 0);
+  --surface: oklch(100% 0 0);
+  --surface-raised: oklch(100% 0 0);
+  --surface-muted: oklch(97.2% 0 0);
+  --foreground: oklch(20.5% 0 0);
+  --text-secondary: oklch(44% 0 0);
+  --text-muted: oklch(52% 0 0);
+  --line: oklch(94.4% 0 0);
+  --line-strong: oklch(88.5% 0 0);
+  --accent: oklch(54% 0.2 259);
+  --accent-foreground: oklch(100% 0 0);
+  --link-accent: oklch(54% 0.2 259);
+  --accent-soft: color-mix(in oklab, var(--link-accent) 8%, var(--surface));
+  --accent-soft-hover: color-mix(in oklab, var(--link-accent) 13%, var(--surface));
+  --success: oklch(52% 0.165 150);
+  --warning: oklch(57% 0.15 68);
+  --danger: oklch(54% 0.21 25);
+  --info: var(--link-accent);
+  --tone-rose: oklch(53% 0.18 10);
+  --control-track: oklch(91% 0 0);
+  --shadow-floating: 0 16px 36px -10px oklch(0% 0 0 / 0.16), 0 2px 6px -2px oklch(0% 0 0 / 0.05);
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: var(--text-base);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.v2-heading {
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.v2-caption {
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}
+
+.v2-label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+/* Player overlay controls always read as a dark floating bar on either theme. */
+.player-controls {
+  color-scheme: dark;
+  --background: oklch(16.5% 0.002 286);
+  --surface: oklch(19.5% 0.002 286);
+  --surface-raised: oklch(21.5% 0.002 286);
+  --surface-muted: oklch(23.5% 0.002 286);
+  --foreground: oklch(94% 0 0);
+  --text-secondary: oklch(77% 0 0);
+  --text-muted: oklch(67% 0 0);
+  --line: oklch(26.5% 0.002 286);
+  --line-strong: oklch(33% 0.002 286);
+  --accent: oklch(60% 0.19 258);
+  --accent-foreground: oklch(100% 0 0);
+  --link-accent: oklch(72% 0.17 257);
+  --accent-soft: color-mix(in oklab, var(--link-accent) 14%, var(--surface));
+  --control-track: oklch(31% 0 0);
+}
+
+/* Compact toolbar on small screens. */
+@media (max-width: 900px) {
+  .app-toolbar {
+    gap: var(--space-1);
+    padding-inline: var(--space-2);
+  }
+}
+
+@media (max-width: 720px) {
+  .app-toolbar {
+    gap: 1px;
+    padding-inline: var(--space-1);
+  }
+}
+
+/* NumberField: compact control bar (hide label, tight input). */
+.nf {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 2rem;
+  padding: 0 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+.nf button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.nf button:hover {
+  color: var(--foreground);
+}
+.nf input {
+  width: 2.6rem;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  text-align: center;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.nf input::-webkit-outer-spin-button,
+.nf input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.nf input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+@media (max-width: 640px) {
+  .player-controls {
+    gap: 2px;
+    padding: 4px 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: calc(100vw - 16px);
+  }
+  .player-controls > * {
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 380px) {
+  .player-controls {
+    gap: 1px;
+    padding: 3px 4px;
+  }
+}

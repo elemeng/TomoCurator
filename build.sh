@@ -20,7 +20,7 @@ for a in "$@"; do
     esac
 done
 
-# 1. Build the frontend (static export to frontend/out)
+# 1. Build the frontend (Vite static bundle to frontend/dist)
 echo "[build] frontend..."
 cd "$ROOT/frontend"
 bun install --frozen-lockfile
@@ -30,7 +30,7 @@ bun run build
 echo "[build] embed frontend -> backend/frontend-dist"
 rm -rf "$ROOT/backend/frontend-dist"
 mkdir -p "$ROOT/backend/frontend-dist"
-cp -r "$ROOT/frontend/out/." "$ROOT/backend/frontend-dist/"
+cp -r "$ROOT/frontend/dist/." "$ROOT/backend/frontend-dist/"
 
 # 3. Build the backend release binary (static musl by default)
 echo "[build] backend..."

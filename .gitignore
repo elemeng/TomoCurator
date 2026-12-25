@@ -1,10 +1,9 @@
 # --- Rust / Backend ---
 backend/target/
 
-# --- Frontend (Next.js / Bun) ---
+# --- Frontend (Vite / Svelte / Bun) ---
 frontend/node_modules/
-frontend/.next/
-frontend/out/
+frontend/dist/
 
 # --- Environment ---
 .env

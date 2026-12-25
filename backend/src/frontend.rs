@@ -3,9 +3,9 @@
 //! Resolution order:
 //! 1. `FRONTEND_DIR` environment variable (explicit override)
 //! 2. `frontend/` next to the executable or in the working directory
-//!    (tarball / dev layout, where `frontend/out` is copied)
+//!    (tarball / dev layout, where `frontend/dist` is copied)
 //! 3. Embedded assets compiled into the binary from `backend/frontend-dist`
-//!    (populated from `frontend/out` before `cargo build --release`)
+//!    (populated from `frontend/dist` before `cargo build --release`)
 //!    (crates.io installs have no external frontend directory)
 //!
 //! The embedded path is resolved at compile time; a placeholder directory is
@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use include_dir::{Dir, include_dir};
 use mime_guess::from_path;
 
-/// Built Next.js static export, embedded at compile time for crates.io builds.
+/// Built Vite/Svelte static bundle, embedded at compile time for crates.io builds.
 static EMBEDDED_FRONTEND: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/frontend-dist");
 
 /// Where the static frontend is coming from.
@@ -45,13 +45,13 @@ pub fn resolve_frontend() -> FrontendSource {
         && let Some(parent) = exe.parent()
     {
         let sibling = parent.join("frontend");
-        if sibling.join("index.html").is_file() {
+        if is_built_bundle(&sibling) {
             return FrontendSource::Directory(sibling);
         }
     }
 
     let cwd_frontend = PathBuf::from("frontend");
-    if cwd_frontend.join("index.html").is_file() {
+    if is_built_bundle(&cwd_frontend) {
         return FrontendSource::Directory(cwd_frontend);
     }
 
@@ -60,6 +60,13 @@ pub fn resolve_frontend() -> FrontendSource {
     }
 
     FrontendSource::Unavailable
+}
+
+/// A directory is only treated as a built frontend when it contains both the
+/// entry HTML and Vite's hashed `assets/` directory. This avoids mistaking the
+/// frontend source tree (`frontend/index.html` + `src/`) for a build output.
+fn is_built_bundle(dir: &std::path::Path) -> bool {
+    dir.join("index.html").is_file() && dir.join("assets").is_dir()
 }
 
 /// Serve a path from the embedded frontend (with SPA-friendly fallbacks).
@@ -84,12 +91,6 @@ pub fn serve_embedded(path: &str) -> Option<Response> {
         return Some(file_response(&with_index, file.contents()));
     }
 
-    // Next.js static export writes extensionless .txt payloads for RSC requests
-    // (index.txt, __next._tree.txt), which do not need index routing.
-    if let Some(file) = EMBEDDED_FRONTEND.get_file(relative.trim_end_matches('/')) {
-        return Some(file_response(relative, file.contents()));
-    }
-
     None
 }
 
@@ -107,7 +108,7 @@ fn file_response(path: &str, bytes: &'static [u8]) -> Response {
 }
 
 fn cache_control_for(path: &str) -> &'static str {
-    if path.starts_with("_next/static/") {
+    if path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
     } else {
         "public, max-age=0, must-revalidate"
@@ -134,7 +135,7 @@ mod tests {
     #[test]
     fn cache_headers_follow_asset_hash_rules() {
         assert_eq!(
-            cache_control_for("_next/static/chunks/main.js"),
+            cache_control_for("assets/index-abc123.js"),
             "public, max-age=31536000, immutable"
         );
         assert_eq!(

@@ -112,7 +112,7 @@ Press `Ctrl+C` in the terminal where `tomocurator` is running.
 - **Streaming Scan** — The scan endpoint streams results as NDJSON: each tilt series card appears with loading placeholders as soon as its mdoc is parsed
 - **Image Matching** — Each mdoc SubFramePath filename stem (extension stripped) resolves directly to `<image_dir>/<stem>.mrc` (`.eer`/`.tif` in the mdoc map to `.mrc` on disk). No directory scan.
 - **Single-Slice MRC** — Only single-slice MRC files (`nz = 1`) are accepted; multi-slice volumes are rejected with a clear error message
-- **ARC UI** — UI built with free ARC UI components and design tokens (`@uiarc` shadcn registry, `src/components/arc/`); light/dark theme switch via `data-theme`
+- **Modern lightweight UI** — Vite + Svelte 5 (runes) + Tailwind 4 + daisyUI 5; fine-grained reactivity (`SvelteMap` per frame/preview key) so a frame toggle touches only its checkbox and card counter; light/dark theme switch via `data-theme`; no Motion/Radix overhead
 - **High Performance** — Lossless WebP previews (PNG still available), LRU preview caching (2GB), background render pool, parallel SIMD image pipeline, O(1) exact-stem image matching, HTTP compression (gzip/brotli), immutable static asset caching
 - **MRC Support** — Reads MRC mode 0/1/2/6/12 (Int8, Int16, Float32, Uint16, Float16) and TIFF files
 - **Original Snapshot** — During scan, each mdoc is copied to `<name>.mdoc.bak` once (an existing `.mdoc.bak` is never overwritten). Parsed mdoc documents are kept in backend memory (`HashMap`); saves rebuild the file from the in-memory copy and overwrite the working mdoc directly (no temp file / rename)
@@ -143,13 +143,13 @@ Press `Ctrl+C` in the terminal where `tomocurator` is running.
 
 | Tool | Version | Purpose |
 |------|---------|---------|
-| **Bun** | 1.3+ | Frontend runtime & package manager (with `bun install` / `bun run build`) |
+| **Bun** | 1.3+ | Frontend runtime & package manager (with `bun install` / `bun run build` / `bun run check`) |
 | **Rust** | 1.90+ | Backend compiler (edition 2024; `wide 1.8` requires 1.90) |
 
 ### Build
 
 The backend crate embeds the built frontend (`backend/frontend-dist/`, a
-committed copy of `frontend/out`), so it is a single self-contained binary.
+committed copy of `frontend/dist`), so it is a single self-contained binary.
 
 ```bash
 ./build.sh          # fully static musl binary — runs on any Linux distro (default)
@@ -180,13 +180,13 @@ source in the package.
 # Terminal 1: Backend (serves API on port 8088)
 cd backend && cargo run
 
-# Terminal 2: Frontend dev server (port 3000, proxying API to backend)
-cd frontend && bun install && NEXT_PUBLIC_API_BASE=http://localhost:8088 bun run dev
+# Terminal 2: Frontend dev server (Vite on port 5173, proxies /api to backend)
+cd frontend && bun install && bun run dev
 ```
 
-Open http://localhost:3000 (Next.js dev server with hot reload).
+Open http://localhost:5173 (Vite dev server with hot reload).
 
-**Note:** In production, the Rust backend serves both the API and the static frontend on a single port. In dev mode, the frontend dev server runs on port 3000 and the backend on 8088; set `NEXT_PUBLIC_API_BASE` so the frontend knows where to find the API.
+**Note:** In production, the Rust backend serves both the API and the static frontend on a single port. In dev mode, the Vite dev server proxies `/api` to `http://localhost:8088` (override with `VITE_API_TARGET`).
 
 ### Debug diagnostics
 
@@ -208,14 +208,14 @@ Adds DEBUG-level output (off by default):
 | `PORT_MAX_TRIES` | `10` | Number of ports to try if busy |
 | `FRONTEND_DIR` | (embedded) | Serve static files from this directory instead of embedded UI |
 | `CORS_ORIGIN` | (any) | Restrict CORS to a specific origin (e.g. `http://localhost:3000`) |
-| `NEXT_PUBLIC_API_BASE` | (empty) | Dev-mode API base URL (frontend) |
+| `VITE_API_TARGET` | `http://localhost:8088` | Vite dev proxy target for `/api` |
 | `PREVIEW_WORKERS` | `nproc` (min 2) | Number of background preview render workers |
 
 ### Project structure
 
 ```
 TomoCurator/
-├── frontend/          # Next.js 16 + React UI
+├── frontend/          # Vite + Svelte 5 + Tailwind 4 + daisyUI 5 UI
 ├── backend/           # Rust + Axum API server
 │   ├── src/
 │   │   ├── routes/    # API endpoints (mdoc, preview, files, health)

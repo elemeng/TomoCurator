@@ -63,7 +63,7 @@ async function main() {
   console.log("[e2e] Building frontend...");
   const buildCode = await run(["bun", "run", "build"], {
     cwd: `${PROJECT_ROOT}/frontend`,
-    env: { NEXT_PUBLIC_API_BASE: `http://localhost:${BACKEND_PORT}` },
+    env: { VITE_API_BASE: `http://localhost:${BACKEND_PORT}` },
   });
   if (buildCode !== 0) throw new Error("Frontend build failed");
 
@@ -76,7 +76,7 @@ async function main() {
       "http.server",
       String(FRONTEND_PORT),
       "--directory",
-      `${PROJECT_ROOT}/frontend/out`,
+      `${PROJECT_ROOT}/frontend/dist`,
       "--bind",
       "0.0.0.0",
     ],
