@@ -10,32 +10,41 @@ Point your browser at it, scan a project directory, and start curating.
 
 ---
 
-## Quick Start (for end users)
+## Quick Start
 
-### 1. Download the latest release
+### Option A — Install with cargo (crates.io)
+
+```bash
+cargo install tomocurator
+tomocurator
+```
+
+Requires Rust 1.90+ at install time only. The crate embeds the built web UI
+(Vite + Svelte), so `cargo install` produces a single self-contained
+`tomocurator` binary — no frontend directory or Bun/Node needed.
+
+The server listens on port **8088** by default. If the port is busy, it
+automatically tries the next one. Then open:
+
+```
+http://<server-ip>:8088
+```
+
+### Option B — Download a prebuilt release
 
 Download `TomoCurator-*.tar.gz` from the [releases page](https://github.com/elemeng/TomoCurator/releases).
 
 No Rust, Bun, Node.js, or any other toolchain is required — the tarball is fully self-contained and contains a **single statically linked executable** (`tomocurator`) with the web UI embedded. It runs on **any Linux distribution** regardless of glibc version.
 
-### 2. Unpack on the machine where your data lives
-
 ```bash
 tar xzf TomoCurator-*.tar.gz
 cd TomoCurator-release
+./tomocurator
 ```
 
 The server should run on the same machine (or same network filesystem) where your MRC and mdoc files are stored. It does not need GPU or large memory — a typical HPC login node or lab workstation is fine.
 
-### 3. Run the server
-
-```bash
-./tomocurator
-```
-
-The server listens on port **8088** by default. If the port is busy, it automatically tries the next one.
-
-### 4. Open the browser
+### Open the browser
 
 On any computer that has network access to the server, open:
 
@@ -163,16 +172,21 @@ fails on older systems (`GLIBC_2.xx not found`) — always use the default musl
 build for distribution. CI (`.github/workflows/release.yml`) does the same steps and
 packages the musl binary as the release tarball.
 
-### Install from crates.io
+### Publishing to crates.io
+
+`backend/frontend-dist/` must hold the current `frontend/dist/` build before
+packaging (`./build.sh` does this), then publish from `backend/`:
 
 ```bash
-cargo install tomocurator
-tomocurator            # opens on http://localhost:8088
+cd backend
+cargo publish --registry crates-io --dry-run   # verify package
+cargo publish --registry crates-io
 ```
 
 The published crate embeds the built frontend from `backend/frontend-dist/`,
 so `cargo install` yields a single self-contained binary with no frontend
-source in the package.
+source in the package. (`--registry crates-io` is needed when `~/.cargo/config.toml`
+points the default registry at a mirror such as ustc.)
 
 ### Development mode
 
