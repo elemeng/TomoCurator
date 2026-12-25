@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use crate::image::encoder::ImageFormat;
 use crate::matcher::image_match::ImageMatcher;
 use crate::mdoc::parser::parse_mdoc_file;
-use crate::mdoc::writer::{apply_selections, ensure_original_backup, write_mdoc_direct};
+use crate::mdoc::writer::{
+    apply_selections, ensure_original_backup, remove_empty_leftover, write_mdoc_direct,
+};
 use crate::models::types::{
     DeleteAllRequest, SaveAllRequest, SaveAllResponse, ScanConfig, TiltSeries,
 };
@@ -115,7 +117,18 @@ async fn scan_project(
                     }
                 }
                 Err(e) => {
-                    tracing::warn!("Failed to parse {}: {}", path.display(), e);
+                    // Leftover from an older version: every frame was
+                    // deselected and a header-only mdoc was written instead
+                    // of deleting the file. Clean it up when the original
+                    // snapshot is present (the backup is the source of truth).
+                    if remove_empty_leftover(&path) {
+                        tracing::warn!(
+                            "Removed header-only mdoc leftover {} (original kept as .mdoc.bak)",
+                            path.display()
+                        );
+                    } else {
+                        tracing::warn!("Failed to parse {}: {}", path.display(), e);
+                    }
                 }
             }
         }

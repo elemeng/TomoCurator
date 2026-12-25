@@ -22,6 +22,33 @@ pub fn ensure_original_backup(mdoc_path: &Path) -> Result<PathBuf, String> {
     Ok(backup)
 }
 
+/// True when `mdoc_path` parses as an mdoc with zero `[ZValue]` blocks
+/// (header only). Older versions wrote such a file when every frame of a tilt
+/// series was deselected instead of deleting it.
+pub fn is_header_only_mdoc(mdoc_path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(mdoc_path) else {
+        return false;
+    };
+    let Ok(mdoc) = emdoc::Mdoc::from_reader(std::io::BufReader::new(file)) else {
+        return false;
+    };
+    mdoc.blocks().is_empty()
+}
+
+/// Delete a header-only mdoc leftover (all frames were deselected by an older
+/// version). Only removes the working file when the original snapshot
+/// `.mdoc.bak` exists, so the original can never be lost. Returns `true` when
+/// the leftover was removed.
+pub fn remove_empty_leftover(mdoc_path: &Path) -> bool {
+    if !is_header_only_mdoc(mdoc_path) {
+        return false;
+    }
+    if !original_backup_path(mdoc_path).is_file() {
+        return false;
+    }
+    std::fs::remove_file(mdoc_path).is_ok()
+}
+
 /// Clone `mdoc` and remove every block whose ZValue is explicitly deselected.
 ///
 /// Blocks not present in `selections` are kept (`true` by default).
@@ -150,6 +177,37 @@ mod tests {
             .filter(|name| name.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn header_only_leftover_is_removed_only_with_backup() {
+        let dir = temp_dir("leftover");
+        let header_only = "DataMode = 6\nImageFile = test.mrc\nVoltage = 300\n";
+
+        // Without a `.mdoc.bak` the file is left alone (original could be lost).
+        let no_bak = dir.join("NoBak.mdoc");
+        std::fs::write(&no_bak, header_only).expect("write header-only");
+        assert!(is_header_only_mdoc(&no_bak));
+        assert!(!remove_empty_leftover(&no_bak));
+        assert!(no_bak.exists());
+
+        // With a `.mdoc.bak` the leftover is deleted, backup untouched.
+        let with_bak = dir.join("WithBak.mdoc");
+        std::fs::write(&with_bak, header_only).expect("write header-only");
+        let backup = ensure_original_backup(&with_bak).expect("create backup");
+        assert!(remove_empty_leftover(&with_bak));
+        assert!(!with_bak.exists());
+        assert!(backup.exists());
+
+        // A normal file with blocks is never touched.
+        let normal = dir.join("Normal.mdoc");
+        std::fs::write(&normal, SAMPLE).expect("write fixture");
+        ensure_original_backup(&normal).expect("create backup");
+        assert!(!is_header_only_mdoc(&normal));
+        assert!(!remove_empty_leftover(&normal));
+        assert!(normal.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
