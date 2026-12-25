@@ -1,5 +1,5 @@
 #!/bin/bash
-# Test the full release pipeline: build → untar → run
+# Test the release binary: cargo build --release → copy to a clean dir → run
 # Usage: ./test.sh [start_port]
 #   Default port range is 8088-9000 (auto-detected)
 
@@ -21,7 +21,7 @@ TEST_DIR="/tmp/TomoCurator-test-$$"
 
 # Find a free port — but if the first port is taken by our own binary, kill it
 info "Checking port $START_PORT..."
-if ss -tlnp 2>/dev/null | grep -Eq ":${START_PORT}[ :].*ts-sv-backend"; then
+if ss -tlnp 2>/dev/null | grep -Eq ":${START_PORT}[ :].*tomocurator"; then
     OLD_PID=$(ss -tlnp 2>/dev/null | grep ":${START_PORT} " | sed 's/.*,pid=//; s/,.*//' | head -1)
     info "  → Port $START_PORT is taken by our own binary (PID: $OLD_PID). Killing it..."
     kill "$OLD_PID" 2>/dev/null || true
@@ -31,10 +31,17 @@ if ss -tlnp 2>/dev/null | grep -Eq ":${START_PORT}[ :].*ts-sv-backend"; then
 elif ss -tlnp 2>/dev/null | grep -Eq ":${START_PORT}[ :]"; then
     # Taken by something else — find a different free port
     info "  → Port $START_PORT is taken by another process. Scanning for free port..."
-    PORT=$("$PROJECT_ROOT/port_free.sh" $((START_PORT + 1)) 9000 2>/dev/null) || {
+    PORT=""
+    for p in $(seq $((START_PORT + 1)) 9000); do
+        if ! ss -tlnp 2>/dev/null | grep -Eq ":${p}[ :]"; then
+            PORT="$p"
+            break
+        fi
+    done
+    if [ -z "$PORT" ]; then
         error "No free port found in range $((START_PORT + 1))-9000"
         exit 1
-    }
+    fi
     info "  → Using port $PORT"
 else
     PORT="$START_PORT"
@@ -44,36 +51,34 @@ fi
 # Ensure we're on the right branch and clean
 info "Using project at: $PROJECT_ROOT"
 
-# Step 1: Build the release tarball
-info "Step 1: Building release tarball..."
-cd "$PROJECT_ROOT"
-./build-release.sh 2>&1 | sed 's/^/  /'
-
-# Find the tarball
-TARBALL=$(ls -t TomoCurator-*.tar.gz 2>/dev/null | head -1)
-if [ -z "$TARBALL" ]; then
-    error "No tarball found after build"
+# Step 1: Build the release binary
+info "Step 1: Building release binary (cargo build --release)..."
+cd "$PROJECT_ROOT/backend"
+cargo build --release 2>&1 | tail -3 | sed 's/^/  /'
+BINARY="$PROJECT_ROOT/backend/target/release/tomocurator"
+if [ ! -x "$BINARY" ]; then
+    error "Binary not found at $BINARY"
     exit 1
 fi
-info "  → Tarball: $TARBALL ($(du -h "$TARBALL" | cut -f1))"
+info "  → Binary: $BINARY ($(du -h "$BINARY" | cut -f1))"
 
-# Step 2: Untar
-info "Step 2: Extracting to $TEST_DIR..."
+# Step 2: Copy the single executable into a clean directory
+info "Step 2: Copying binary to $TEST_DIR..."
 rm -rf "$TEST_DIR"
 mkdir -p "$TEST_DIR"
-tar xzf "$TARBALL" -C "$TEST_DIR"
-EXTRACTED_DIR=$(ls "$TEST_DIR")
-info "  → Extracted: $TEST_DIR/$EXTRACTED_DIR"
+cp "$BINARY" "$TEST_DIR/tomocurator"
+EXTRACTED_DIR="."
+info "  → Running from: $TEST_DIR"
 
 # Step 3: Start the server
 info "Step 3: Starting server..."
 cd "$TEST_DIR/$EXTRACTED_DIR"
-export FRONTEND_DIR="$TEST_DIR/$EXTRACTED_DIR/frontend"
+unset FRONTEND_DIR
 export PORT="$PORT"
 
 # Start in background
 export PORT
-./run.sh &
+./tomocurator &
 SERVER_PID=$!
 
 # Cleanup handler for interrupt
@@ -104,7 +109,7 @@ fi
 # Detect the actual port (the backend may have picked a different one)
 ACTUAL_PORT=$(
     ss -tlnp 2>/dev/null \
-        | grep "ts-sv-backend" \
+        | grep "tomocurator" \
         | awk '{print $4}' \
         | awk -F: '{print $NF}' \
         | head -1

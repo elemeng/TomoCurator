@@ -53,11 +53,13 @@ fn read_mrc_slice(path: &str) -> Result<Array2<f32>, String> {
             DataView::Int8(slice) => convert_par(slice, |v| v as f32),
             DataView::Int16(slice) => convert_par(slice, |v| v as f32),
             DataView::Uint16(slice) => convert_par(slice, |v| v as f32),
-            _ => reader
-                .convert::<f32>()
-                .subregion([0, 0, 0], [nx, ny, 1])
-                .map_err(|e| format!("failed to read MRC slice from {path}: {e}"))?
-                .data,
+            _ => {
+                reader
+                    .convert::<f32>()
+                    .subregion([0, 0, 0], [nx, ny, 1])
+                    .map_err(|e| format!("failed to read MRC slice from {path}: {e}"))?
+                    .data
+            }
         }
     };
 
@@ -118,10 +120,7 @@ mod tests {
     use super::*;
 
     fn temp_dir() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "tomocurator-reader-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir().join(format!("tomocurator-reader-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create temp directory");
         dir
     }

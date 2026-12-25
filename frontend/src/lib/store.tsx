@@ -2,16 +2,23 @@
 
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
 import type { TiltSeries, SelectionState } from './types';
+import {
+  clearAllSelections as clearAllSelectionsStore,
+  getSelectionsSnapshot,
+  hydrateSelections,
+} from './selection';
 
 interface AppState {
   tiltSeries: TiltSeries[];
   setTiltSeries: (series: TiltSeries[]) => void;
-  selections: SelectionState;
-  setFrameSelection: (mdocPath: string, zIndex: number, selected: boolean) => void;
-  setBatchSelection: (mdocPath: string, selectionsMap: Map<number, boolean>) => void;
-  clearTsSelections: (mdocPath: string) => void;
+  /**
+   * Current selection overrides. NOTE: kept for consumers that need the map
+   * snapshot (Save All); reading it does NOT subscribe to changes. Components
+   * that display or toggle a frame/TS selection should use the fine-grained
+   * hooks in `@/lib/selection` (`useFrameSelection`, `useSelectedCount`).
+   */
+  getSelections: () => SelectionState;
   clearAllSelections: () => void;
-  getFrameSelection: (mdocPath: string, zIndex: number, original: boolean) => boolean;
 }
 
 const AppContext = createContext<AppState | null>(null);
@@ -21,11 +28,6 @@ const CURRENT_STORAGE_VERSION = 2;
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [tiltSeries, setTiltSeriesState] = useState<TiltSeries[]>([]);
-  const [selections, setSelections] = useState<SelectionState>(new Map());
-  const selectionsRef = useRef<SelectionState>(new Map());
-  // Keep ref in sync with latest selections state
-  selectionsRef.current = selections;
-  const persistTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Hydration-safe localStorage restore — runs once on client after mount,
   // avoiding React hydration mismatch (#418) between static HTML and client state.
@@ -46,35 +48,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setTiltSeriesState(JSON.parse(savedTs));
       }
 
-      const savedSel = localStorage.getItem('ts_selections');
-      if (savedSel) {
-        const parsed: Record<string, Record<number, boolean>> = JSON.parse(savedSel);
-        const selections = new Map<string, Map<number, boolean>>();
-        for (const [mdocPath, tsSelections] of Object.entries(parsed)) {
-          selections.set(mdocPath, new Map(Object.entries(tsSelections).map(([k, v]) => [Number(k), v])));
-        }
-        setSelections(selections);
-      }
+      hydrateSelections(localStorage.getItem('ts_selections'));
     } catch (e) {
       console.warn("Failed to restore persisted state:", e);
     }
-  }, []);
-
-  const persistSelections = useCallback((state: SelectionState) => {
-    // Debounced persist to localStorage
-    selectionsRef.current = state;
-    if (persistTimeoutRef.current) {
-      clearTimeout(persistTimeoutRef.current);
-    }
-    persistTimeoutRef.current = setTimeout(() => {
-      const serializable: Record<string, Record<number, boolean>> = {};
-      for (const [mdocPath, tsSelections] of selectionsRef.current) {
-        serializable[mdocPath] = Object.fromEntries(tsSelections);
-      }
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('ts_selections', JSON.stringify(serializable));
-      }
-    }, 1000);
   }, []);
 
   // Debounce the localStorage write so streaming a scan (one setTiltSeries per
@@ -93,76 +70,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }, 500);
   }, []);
 
-  const setFrameSelection = useCallback(
-    (mdocPath: string, zIndex: number, selected: boolean) => {
-      setSelections((prev) => {
-        const newState = new Map(prev);
-        if (!newState.has(mdocPath)) {
-          newState.set(mdocPath, new Map());
-        }
-        const tsSelections = newState.get(mdocPath)!;
-        tsSelections.set(zIndex, selected);
-        persistSelections(newState);
-        return newState;
-      });
-    },
-    [persistSelections]
-  );
-
-  const setBatchSelection = useCallback(
-    (mdocPath: string, selectionsMap: Map<number, boolean>) => {
-      setSelections((prev) => {
-        const newState = new Map(prev);
-        if (!newState.has(mdocPath)) {
-          newState.set(mdocPath, new Map());
-        }
-        const tsSelections = newState.get(mdocPath)!;
-        for (const [zIndex, selected] of selectionsMap) {
-          tsSelections.set(zIndex, selected);
-        }
-        persistSelections(newState);
-        return newState;
-      });
-    },
-    [persistSelections]
-  );
-
-  const clearTsSelections = useCallback((mdocPath: string) => {
-    setSelections((prev) => {
-      const newState = new Map(prev);
-      newState.delete(mdocPath);
-      persistSelections(newState);
-      return newState;
-    });
-  }, [persistSelections]);
+  const getSelections = useCallback(() => getSelectionsSnapshot(), []);
 
   const clearAllSelections = useCallback(() => {
-    setSelections(new Map());
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem('ts_selections');
-    }
+    clearAllSelectionsStore();
   }, []);
-
-  const getFrameSelection = useCallback(
-    (mdocPath: string, zIndex: number, original: boolean): boolean => {
-      const tsSelections = selections.get(mdocPath);
-      if (!tsSelections) return original;
-      return tsSelections.get(zIndex) ?? original;
-    },
-    [selections]
-  );
 
   return (
     <AppContext.Provider
       value={{
         tiltSeries,
         setTiltSeries,
-        selections,
-        setFrameSelection,
-        setBatchSelection,
-        clearTsSelections,
+        getSelections,
         clearAllSelections,
-        getFrameSelection,
       }}
     >
       {children}

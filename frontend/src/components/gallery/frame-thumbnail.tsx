@@ -1,55 +1,67 @@
 "use client";
 
-import { useCallback, useSyncExternalStore } from "react";
-import { getPreviewEntry, previewStoreKey, subscribePreviews } from "@/lib/cache";
+import { memo, useCallback, useSyncExternalStore } from "react";
+import {
+  getPreviewEntry,
+  previewStoreKey,
+  subscribePreviewKey,
+} from "@/lib/cache";
+import {
+  setFrameSelection as setFrameSelectionStore,
+  useFrameSelection,
+} from "@/lib/selection";
 import type { Frame } from "@/lib/types";
-import { Checkbox } from "@/components/ui/checkbox";
+import { SlimCheckbox } from "@/components/ui/slim-checkbox";
 
 interface FrameThumbnailProps {
   tsId: string;
+  mdocPath: string;
   frame: Frame;
-  isSelected: boolean;
   thumbSize: number;
   bin: number;
   deleted?: boolean;
-  onToggle: () => void;
 }
 
-export function FrameThumbnail({
+function FrameThumbnailImpl({
   tsId,
+  mdocPath,
   frame,
-  isSelected,
   thumbSize,
   bin,
   deleted,
-  onToggle,
 }: FrameThumbnailProps) {
   const key = previewStoreKey(tsId, frame.zIndex, bin);
+  const subscribe = useCallback(
+    (listener: () => void) => subscribePreviewKey(key, listener),
+    [key],
+  );
   const entry = useSyncExternalStore(
-    subscribePreviews,
+    subscribe,
     () => getPreviewEntry(key),
     () => getPreviewEntry(key),
   );
+
+  // Subscribes to this single frame's selection only, so toggling one
+  // thumbnail does not re-render the other frames, cards or toolbar.
+  const isSelected = useFrameSelection(mdocPath, frame.zIndex, frame.selected);
+
+  const toggle = useCallback(() => {
+    setFrameSelectionStore(mdocPath, frame.zIndex, !isSelected);
+  }, [mdocPath, frame.zIndex, isSelected]);
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
-      onToggle();
+      toggle();
     },
-    [onToggle],
+    [toggle],
   );
-
-  // Placeholder SVG for unloaded frames
-  const placeholderSvg =
-    `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%23e5e7eb'/%3E%3Ctext x='50' y='50' text-anchor='middle' dominant-baseline='middle' font-size='12'%3E${
-      frame.angle.toFixed(1)
-    }°%3C/text%3E%3C/svg%3E`;
 
   let content;
   if (entry.status === "error") {
     content = (
       <div
-        className="flex h-full w-full items-center justify-center overflow-hidden bg-destructive/10 p-1 text-center text-[10px] leading-tight text-destructive"
+        className="flex h-full w-full items-center justify-center overflow-hidden bg-[color-mix(in_oklab,var(--danger)_12%,var(--surface))] p-[var(--space-1)] text-center text-[10px] leading-tight text-[var(--danger)]"
         title={entry.message}
       >
         {entry.message}
@@ -60,17 +72,15 @@ export function FrameThumbnail({
       <img
         src={entry.url}
         alt={`${frame.angle.toFixed(1)}°`}
+        loading="lazy"
+        decoding="async"
         className="h-full w-full object-contain"
       />
     );
   } else {
     content = (
-      <div className="flex h-full w-full items-center justify-center bg-muted">
-        <img
-          src={placeholderSvg}
-          alt={`${frame.angle.toFixed(1)}°`}
-          className="h-full w-full object-contain opacity-60"
-        />
+      <div className="flex h-full w-full items-center justify-center bg-[var(--surface-muted)] text-[length:var(--text-xs)] text-[var(--text-muted)]">
+        {frame.angle.toFixed(1)}°
       </div>
     );
   }
@@ -83,19 +93,29 @@ export function FrameThumbnail({
       onClick={handleClick}
     >
       <figure
-        className={`p-1 ${deleted ? "rounded-md border-2 border-dashed border-pink-400" : ""}`}
+        className={`p-[var(--space-1)] ${
+          deleted
+            ? "rounded-[var(--radius-sm)] border-2 border-dashed border-[var(--tone-rose)]"
+            : ""
+        }`}
         style={{ width: thumbSize, height: thumbSize }}
       >
         {content}
       </figure>
-      <div className="flex items-center gap-2 px-2 py-1">
-        <span className="text-xs font-medium">{frame.angle.toFixed(1)}°</span>
-        <Checkbox
+      <div className="flex items-center gap-[var(--space-1)] px-[var(--space-1)]">
+        <span className="text-[length:var(--text-xs)] font-medium tabular-nums text-[var(--text-secondary)]">
+          {frame.angle.toFixed(1)}°
+        </span>
+        <SlimCheckbox
           checked={isSelected}
-          onCheckedChange={onToggle}
-          className={`h-3 w-3 ${deleted ? "accent-pink-500" : ""}`}
+          onCheckedChange={() => toggle()}
+          aria-label={`Toggle frame ${frame.angle.toFixed(1)}°`}
+          className="size-[18px]"
         />
       </div>
     </div>
   );
 }
+
+/** Memoized so a parent re-render (e.g. loading progress) skips unchanged frames. */
+export const FrameThumbnail = memo(FrameThumbnailImpl);

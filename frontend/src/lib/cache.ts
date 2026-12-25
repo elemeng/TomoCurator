@@ -93,7 +93,6 @@ export type PreviewEntry =
   | { status: "error"; message: string };
 
 const previews = new Map<string, PreviewEntry>();
-const previewListeners = new Set<() => void>();
 
 export function previewStoreKey(tsId: string, zIndex: number, bin: number): string {
   return `${tsId}_${zIndex}_bin${bin}`;
@@ -105,35 +104,50 @@ export function getPreviewEntry(key: string): PreviewEntry {
   return previews.get(key) ?? LOADING_ENTRY;
 }
 
-export function subscribePreviews(listener: () => void): () => void {
-  previewListeners.add(listener);
+// Per-key listeners so a newly arrived preview notifies only the thumbnail
+// (and player image) that renders it, not every mounted subscriber.
+const keyListeners = new Map<string, Set<() => void>>();
+
+export function subscribePreviewKey(key: string, listener: () => void): () => void {
+  let set = keyListeners.get(key);
+  if (!set) {
+    set = new Set();
+    keyListeners.set(key, set);
+  }
+  set.add(listener);
   return () => {
-    previewListeners.delete(listener);
+    const current = keyListeners.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) keyListeners.delete(key);
   };
 }
 
-function notifyPreviewListeners() {
-  for (const listener of previewListeners) listener();
+function notifyPreviewKey(key: string) {
+  const set = keyListeners.get(key);
+  if (!set) return;
+  for (const listener of [...set]) listener();
 }
 
 function setPreviewLoading(key: string) {
   const previous = previews.get(key);
   if (previous?.status === "ready") URL.revokeObjectURL(previous.url);
   previews.delete(key);
+  notifyPreviewKey(key);
 }
 
 function setPreviewReady(key: string, blob: Blob, mtime: number) {
   const previous = previews.get(key);
   if (previous?.status === "ready") URL.revokeObjectURL(previous.url);
   previews.set(key, { status: "ready", url: URL.createObjectURL(blob), mtime });
-  notifyPreviewListeners();
+  notifyPreviewKey(key);
 }
 
 function setPreviewError(key: string, message: string) {
   const previous = previews.get(key);
   if (previous?.status === "ready") URL.revokeObjectURL(previous.url);
   previews.set(key, { status: "error", message });
-  notifyPreviewListeners();
+  notifyPreviewKey(key);
 }
 
 // ── Disk persistence: IndexedDB ────────────────────────────────
@@ -254,7 +268,7 @@ export async function clearCache(): Promise<void> {
     if (entry.status === "ready") URL.revokeObjectURL(entry.url);
   }
   previews.clear();
-  notifyPreviewListeners();
+  for (const key of [...keyListeners.keys()]) notifyPreviewKey(key);
 
   const database = await initDB();
   if (!database) return;
@@ -295,10 +309,24 @@ export async function loadTiltSeriesPreviews(
   onProgress?: (done: number, total: number) => void,
 ): Promise<{ success: number; failed: number }> {
   const total = ts.frames.length;
+
+  // Progress is cosmetic; fade it in at most ~8 times/second so a quick
+  // series of cached hits does not re-render the whole gallery per frame.
+  let lastProgressAt = 0;
+  let lastDone = -1;
+  const progress = (done: number) => {
+    if (!onProgress) return;
+    const now = performance.now();
+    if (done < total && now - lastProgressAt < 120) return;
+    lastProgressAt = now;
+    if (done !== lastDone) {
+      lastDone = done;
+      onProgress(done, total);
+    }
+  };
   for (const frame of ts.frames) {
     setPreviewLoading(previewStoreKey(ts.id, frame.zIndex, bin));
   }
-  notifyPreviewListeners();
 
   const frames = ts.frames.filter((frame) => frame.mrcPath.startsWith("/"));
   for (const frame of ts.frames) {
@@ -334,7 +362,7 @@ export async function loadTiltSeriesPreviews(
       setPreviewReady(key, mem.data, mem.pngMtime);
       success++;
       done++;
-      onProgress?.(done, total);
+      progress(done);
       continue;
     }
 
@@ -345,7 +373,7 @@ export async function loadTiltSeriesPreviews(
       setPreviewReady(key, entry.blob, entry.pngMtime);
       success++;
       done++;
-      onProgress?.(done, total);
+      progress(done);
       continue;
     }
 
@@ -386,7 +414,7 @@ export async function loadTiltSeriesPreviews(
         failed++;
       }
       done++;
-      onProgress?.(done, total);
+      progress(done);
     }
   }
 

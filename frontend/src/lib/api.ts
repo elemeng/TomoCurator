@@ -150,18 +150,24 @@ export async function fetchPng(
 /** Save all mdoc changes.
  *  Builds the selections payload from the current effective frame state
  *  (original frame.selected + any user overrides in selectionsState).
- *  This ensures auto-unselected frames (e.g. missing MRC files) are saved. */
+ *  This ensures auto-unselected frames (e.g. missing MRC files) are saved.
+ *  Frames of a whole deleted tilt series are skipped here and removed by
+ *  `/delete-all`; both endpoints report mdocs deleted during the save
+ *  (all frames deselected). */
 export async function saveAll(
   tiltSeries: TiltSeries[],
   selectionsState: SelectionState,
   deletePaths?: string[],
 ): Promise<SaveAllResult> {
+  const deletedSet = new Set(deletePaths ?? []);
+
   // Build selections payload from the current effective frame state.
   // For each TS, compute the effective selection for every frame by
   // combining the original frame.selected with any user overrides.
   const selectionsPayload: Record<string, Record<number, boolean>> = {};
 
   for (const ts of tiltSeries) {
+    if (deletedSet.has(ts.mdocPath)) continue;
     const tsOverrides = selectionsState.get(ts.mdocPath);
     const effective: Record<number, boolean> = {};
     for (const frame of ts.frames) {
@@ -205,9 +211,7 @@ export async function saveAll(
     success: saveResult.success && (!deletePaths || deletePaths.length === 0 || deleteOk),
     saved: saveResult.saved || [],
     failed: [...(saveResult.failed || []), ...(deleteResult.failed || [])],
-    deleted: deleteResult.deleted || [],
-    message: saveResult.success
-      ? saveResult.message
-      : `Save succeeded, but delete had errors: ${deleteResult.failed?.join(", ") || "unknown"}`,
+    deleted: [...(saveResult.deleted || []), ...(deleteResult.deleted || [])],
+    message: saveResult.message,
   };
 }

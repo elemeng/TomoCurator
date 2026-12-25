@@ -20,7 +20,8 @@
 
 ## Configuration
 
-- **`package.json`** — dependencies and scripts (`dev`, `build`, `start`, `lint`), `packageManager: bun@1.3.14`
+- **`package.json`** — dependencies and scripts (`dev`, `build`, `lint`), `packageManager: bun@1.3.14`
+- `backend/frontend-dist/` — the **built** frontend (`frontend/out` copy) embedded into the backend crate at compile time. It is tracked in git so `cargo publish` ships compiled assets; refresh it after every frontend build (`cp -r frontend/out/* backend/frontend-dist/`)
 - **`bun.lock`** — dependency lockfile
 - **`next.config.mjs`** — Next.js config (static export mode: `output: "export"`)
 - **`node_modules/`** — managed by `bun install`
@@ -35,9 +36,10 @@
 
 ## Deployment
 
-- Build the release tarball: `./build-release.sh` (from project root)
-- This runs `cargo build --release --target x86_64-unknown-linux-musl` and `bun run build`, then packages everything
-- The tarball is fully self-contained — no Rust, Bun, or Node needed on the target machine
+- Build the frontend into `backend/frontend-dist/`, then `cargo build --release` (or `--target x86_64-unknown-linux-musl` for a fully static binary)
+- The binary is fully self-contained (frontend embedded) — no Rust, Bun, or Node needed on the target machine
+- Local build helper: `./build.sh` — frontend build → copy to `backend/frontend-dist` → `cargo build --release --target x86_64-unknown-linux-musl`, producing a fully static binary at `backend/target/x86_64-unknown-linux-musl/release/tomocurator` (default; `--host` builds against host glibc)
+- CI (`.github/workflows/release.yml`) builds the frontend, embeds it, compiles the musl binary and packages it as the release tarball
 <!-- END:nextjs-agent-rules --><!-- END:nextjs-agent-rules -->
 
 ---
@@ -49,6 +51,7 @@
 | Action | Command |
 |--------|---------|
 | Dev server | `cd backend && cargo run` |
+| Debug diagnostics | `cd backend && cargo run -- --debug` (or `--debug` / `-d` / `TOMOCURATOR_DEBUG=1` on the binary) |
 | Build release | `cd backend && cargo build --release` |
 | Unit tests | `cd backend && cargo test` |
 | Lint | `cd backend && cargo clippy --all-targets -- -D warnings` |
@@ -60,8 +63,9 @@
 - `src/image/` — `reader.rs` (single-slice MRC/TIFF, parallel row bands), `binning.rs` (Lanczos-3 resize), `contrast.rs` (f32x8 SIMD autocontrast), `encoder.rs` (WebP lossless / PNG fast)
 - `src/matcher/image_match.rs` — SubFramePath stem → `image_dir/<stem>.mrc` direct path resolution
 - `src/cache/lru.rs` — LRU preview cache keyed by `(ts_id, frame, bin, format)`
-- `src/mdoc/` — SerialEM mdoc parser and writer (with timestamped backups)
-- `src/state/project_state.rs` — in-memory scan state
+- `src/mdoc/` — SerialEM mdoc parser and writer (in-memory parsed docs, direct overwrite; original preserved as `.mdoc.bak` at scan)
+- `src/state/project_state.rs` — in-memory scan state (parsed TiltSeries + parsed mdoc documents, write lock)
+- `src/diag.rs` — `--debug` diagnostics: per-job render phase timing, per-request timing middleware, 1s perf stats (fps, CPU cores, RSS, HTTP req/s)
 
 ## Important rules
 

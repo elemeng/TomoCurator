@@ -1,11 +1,13 @@
-use std::path::PathBuf;
-
 use axum::Router;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 use tracing_subscriber::EnvFilter;
 
 mod cache;
+mod diag;
+mod frontend;
 mod image;
 mod matcher;
 mod mdoc;
@@ -16,48 +18,61 @@ mod state;
 
 #[tokio::main]
 async fn main() {
-    // Initialize tracing
+    // `--debug` / `-d` (or TOMOCURATOR_DEBUG=1) turns on verbose diagnostics:
+    // per-job render phases, per-request timing and a 1-second stats line
+    // (render fps, queue depth, CPU cores used, RSS, HTTP req/s + latency).
+    let debug_flag = std::env::args().any(|a| a == "--debug" || a == "-d")
+        || std::env::var("TOMOCURATOR_DEBUG").is_ok_and(|v| v == "1" || v == "true");
+    if debug_flag {
+        diag::set_debug(true);
+    }
+
+    // Initialize tracing: default INFO, or DEBUG when --debug is given.
+    let default_filter = if debug_flag {
+        // Named targets (perf/http/render) are separate from the crate target.
+        "info,tomocurator=debug,perf=debug,http=debug,render=debug"
+    } else {
+        "info"
+    };
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter)),
         )
         .init();
 
-    // Determine frontend directory: check binary parent, then cwd
-    let frontend_dir = std::env::var("FRONTEND_DIR").unwrap_or_else(|_| {
-        let exe = std::env::current_exe().ok();
-        if let Some(parent) = exe.and_then(|p| p.parent().map(|p| p.join("frontend")))
-            && parent.exists()
-        {
-            return parent.to_string_lossy().to_string();
+    if debug_flag {
+        tracing::info!("debug diagnostics enabled (per-job phases, per-request timing, 1s stats)");
+        diag::spawn_stats_reporter();
+    }
+
+    // Determine where the static frontend comes from: external directory
+    // (dev / release tarball) or the copy embedded in the binary (crates.io).
+    let frontend_source = frontend::resolve_frontend();
+    match &frontend_source {
+        frontend::FrontendSource::Directory(path) => {
+            tracing::info!("Serving frontend from directory: {}", path.display());
         }
-        "frontend".to_string()
-    });
-
-    let frontend_path: PathBuf = frontend_dir.into();
-    let frontend_path_str = frontend_path.to_string_lossy().to_string();
-
-    if frontend_path.exists() {
-        tracing::info!("Serving frontend from: {}", frontend_path_str);
-    } else {
-        tracing::warn!(
-            "Frontend directory not found at '{}' — API-only mode",
-            frontend_path_str
-        );
+        frontend::FrontendSource::Embedded => {
+            tracing::info!("Serving embedded frontend assets (crates.io build)");
+        }
+        frontend::FrontendSource::Unavailable => {
+            tracing::warn!(
+                "No frontend found (FRONTEND_DIR, ./frontend, or embedded assets) — API-only mode"
+            );
+        }
     }
 
     // Configure CORS (still needed for dev mode with separate ports)
     let cors_origin: tower_http::cors::AllowOrigin = match std::env::var("CORS_ORIGIN") {
-        Ok(origin) if !origin.is_empty() => {
-            match origin.parse::<axum::http::HeaderValue>() {
-                Ok(hv) => hv.into(),
-                Err(e) => {
-                    tracing::warn!("Invalid CORS_ORIGIN value '{origin}': {e}, falling back to AllowOrigin::any()");
-                    Any.into()
-                }
+        Ok(origin) if !origin.is_empty() => match origin.parse::<axum::http::HeaderValue>() {
+            Ok(hv) => hv.into(),
+            Err(e) => {
+                tracing::warn!(
+                    "Invalid CORS_ORIGIN value '{origin}': {e}, falling back to AllowOrigin::any()"
+                );
+                Any.into()
             }
-        }
+        },
         _ => Any.into(),
     };
     let cors = CorsLayer::new()
@@ -68,21 +83,31 @@ async fn main() {
     use tower_http::compression::CompressionLayer;
 
     // Build the application router with all route groups
-    let app = Router::new()
+    let api = Router::new()
         // API endpoints
         .nest("/api/mdoc", routes::mdoc::router())
         .nest("/api/preview", routes::preview::router())
         .nest("/api/files", routes::files::router())
         // Root-level routes (health check)
-        .merge(routes::health::router())
-        // Serve static frontend files for everything else
-        .fallback_service(ServeDir::new(&frontend_path).append_index_html_on_directories(true))
-        // Apply CORS
-        .layer(cors)
-        // Compress JSON/JS/CSS/HTML responses (images are already compressed).
-        .layer(CompressionLayer::new())
-        // Long-lived cache headers for content-hashed static assets.
-        .layer(axum::middleware::from_fn(add_cache_headers));
+        .merge(routes::health::router());
+
+    // Serve static frontend files for everything else: from an external
+    // directory when available, otherwise from the embedded assets.
+    let app = match frontend_source {
+        frontend::FrontendSource::Directory(dir) => {
+            api.fallback_service(ServeDir::new(dir).append_index_html_on_directories(true))
+        }
+        frontend::FrontendSource::Embedded => api.fallback(embedded_fallback),
+        frontend::FrontendSource::Unavailable => api.fallback(no_frontend),
+    }
+    // Apply CORS
+    .layer(cors)
+    // Compress JSON/JS/CSS/HTML responses (images are already compressed).
+    .layer(CompressionLayer::new())
+    // Long-lived cache headers for content-hashed static assets.
+    .layer(axum::middleware::from_fn(add_cache_headers))
+    // `--debug`: per-request timing + HTTP throughput stats.
+    .layer(axum::middleware::from_fn(diag::request_timing));
 
     // Determine port — env var, or default 8088
     let default_port: u16 = std::env::var("PORT")
@@ -106,7 +131,7 @@ async fn main() {
                 tracing::info!("✅ Server started on port {port}");
                 tracing::info!("   → App:  http://localhost:{port}");
                 tracing::info!("   → API:  http://localhost:{port}/api/");
-                // Write the port to a temp file so run.sh can read it
+                // Optionally write the chosen port to a file (PORT_FILE)
                 if let Ok(path) = std::env::var("PORT_FILE") {
                     let _ = std::fs::write(&path, port.to_string());
                 }
@@ -122,9 +147,7 @@ async fn main() {
                     std::io::ErrorKind::PermissionDenied => "bind: Permission denied",
                     _ => &err_msg,
                 };
-                eprintln!(
-                    "⚠  Port {port} is already in use by another process ({kind_str})."
-                );
+                eprintln!("⚠  Port {port} is already in use by another process ({kind_str}).");
 
                 if attempt < max_attempts - 1 {
                     eprintln!("   → Retrying with port {}...", port + 1);
@@ -147,9 +170,25 @@ async fn main() {
         std::process::exit(1);
     });
 
-    axum::serve(listener, app)
-        .await
-        .expect("Server failed");
+    axum::serve(listener, app).await.expect("Server failed");
+}
+
+/// Fallback handler for non-API routes when the frontend is embedded.
+async fn embedded_fallback(request: axum::extract::Request) -> Response {
+    let path = request.uri().path();
+    match frontend::serve_embedded(path) {
+        Some(response) => response,
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+/// Fallback handler when no frontend is available (API-only build).
+async fn no_frontend() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        "frontend not available — API-only mode",
+    )
+        .into_response()
 }
 
 /// Add cache headers for static frontend assets:

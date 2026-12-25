@@ -1,15 +1,12 @@
 use std::path::Path;
 
-use axum::{
-    extract::Path as AxumPath,
-    Json,
-};
-use serde_json::{json, Value};
+use axum::{Json, extract::Path as AxumPath};
+use serde_json::{Value, json};
 
-use crate::mdoc::parser::parse_mdoc_file;
-use crate::mdoc::writer::{create_timestamped_backup, write_mdoc_with_selections};
 use crate::image::encoder::ImageFormat;
 use crate::matcher::image_match::ImageMatcher;
+use crate::mdoc::parser::parse_mdoc_file;
+use crate::mdoc::writer::{apply_selections, ensure_original_backup, write_mdoc_direct};
 use crate::models::types::{
     DeleteAllRequest, SaveAllRequest, SaveAllResponse, ScanConfig, TiltSeries,
 };
@@ -53,7 +50,9 @@ async fn scan_project(
     // The walk and parse run on a blocking thread; each parsed tilt series is
     // pushed to the frontend immediately as one NDJSON line (so the UI can show
     // TS cards + placeholders while the rest of the scan is still running).
-    let (tx, rx) = tokio::sync::mpsc::channel::<String>(64);
+    // Channel carries (NDJSON line, parsed doc) so the stream task can store
+    // both the TiltSeries and the in-memory mdoc document.
+    let (tx, rx) = tokio::sync::mpsc::channel::<(String, Option<emdoc::Mdoc>)>(64);
     let scan_config = config.clone();
 
     tokio::task::spawn_blocking(move || {
@@ -66,7 +65,7 @@ async fn scan_project(
             .unwrap_or_default()
         };
         let matcher = ImageMatcher::new(&scan_config.image_dir);
-        let _ = tx.blocking_send(status("scanning-mdocs", serde_json::json!({})));
+        let _ = tx.blocking_send((status("scanning-mdocs", serde_json::json!({})), None));
 
         let mut found = 0usize;
         let mut mdoc_paths: Vec<std::path::PathBuf> = std::fs::read_dir(&scan_config.mdoc_dir)
@@ -86,8 +85,18 @@ async fn scan_project(
         mdoc_paths.sort();
         for path in mdoc_paths {
             match parse_mdoc_file(&path.to_string_lossy(), &matcher) {
-                Ok(ts) => {
+                Ok((ts, mdoc)) => {
                     found += 1;
+                    // Preserve the original before anything can overwrite it.
+                    // The backup is created once; an existing `.mdoc.bak` is
+                    // never overwritten.
+                    if let Err(e) = ensure_original_backup(&path) {
+                        tracing::warn!(
+                            "Failed to preserve original backup for {}: {}",
+                            path.display(),
+                            e
+                        );
+                    }
                     // Feed the background renderer immediately: frames start
                     // rendering at full speed as soon as they are discovered.
                     render::enqueue_tilt_series(
@@ -101,7 +110,7 @@ async fn scan_project(
                         "tiltSeries": ts,
                     }))
                     .unwrap_or_default();
-                    if tx.blocking_send(line).is_err() {
+                    if tx.blocking_send((line, Some(mdoc))).is_err() {
                         return; // client disconnected
                     }
                 }
@@ -117,21 +126,22 @@ async fn scan_project(
             "total": found,
         }))
         .unwrap_or_default();
-        let _ = tx.blocking_send(done);
+        let _ = tx.blocking_send((done, None));
     });
 
     // Stream each line to the client; as a side effect also register the
     // parsed tilt series in the in-memory project state (for /list and
     // /{ts_id}) before yielding it.
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        let line = rx.recv().await?;
-        if let Ok(value) = serde_json::from_str::<Value>(&line)
+        let (line, mdoc) = rx.recv().await?;
+        if let Some(mdoc) = mdoc
+            && let Ok(value) = serde_json::from_str::<Value>(&line)
             && value.get("type").and_then(|v| v.as_str()) == Some("tiltSeries")
             && let Ok(ts) = serde_json::from_value::<TiltSeries>(
                 value.get("tiltSeries").cloned().unwrap_or(Value::Null),
             )
         {
-            PROJECT_STATE.add_tilt_series(ts).await;
+            PROJECT_STATE.add_tilt_series(ts, mdoc).await;
         }
         Some((Ok::<_, std::convert::Infallible>(format!("{line}\n")), rx))
     });
@@ -140,11 +150,7 @@ async fn scan_project(
     // of re-polling the completed `unfold` future (which panics).
     use futures_util::StreamExt;
     let body = Body::from_stream(stream.fuse());
-    Ok((
-        [(header::CONTENT_TYPE, "application/x-ndjson")],
-        body,
-    )
-        .into_response())
+    Ok(([(header::CONTENT_TYPE, "application/x-ndjson")], body).into_response())
 }
 
 async fn list_tilt_series() -> Json<Vec<TiltSeries>> {
@@ -152,7 +158,9 @@ async fn list_tilt_series() -> Json<Vec<TiltSeries>> {
     Json(series)
 }
 
-async fn get_tilt_series(AxumPath(ts_id): AxumPath<String>) -> Result<Json<TiltSeries>, (axum::http::StatusCode, String)> {
+async fn get_tilt_series(
+    AxumPath(ts_id): AxumPath<String>,
+) -> Result<Json<TiltSeries>, (axum::http::StatusCode, String)> {
     match PROJECT_STATE.get_tilt_series(&ts_id).await {
         Some(ts) => Ok(Json(ts)),
         None => Err((
@@ -165,7 +173,7 @@ async fn get_tilt_series(AxumPath(ts_id): AxumPath<String>) -> Result<Json<TiltS
 async fn save_all(Json(request): Json<SaveAllRequest>) -> Json<SaveAllResponse> {
     let mut saved = Vec::new();
     let mut failed = Vec::new();
-    let mut backups = Vec::new();
+    let mut deleted = Vec::new();
 
     if request.selections.is_empty() {
         return Json(SaveAllResponse {
@@ -174,18 +182,64 @@ async fn save_all(Json(request): Json<SaveAllRequest>) -> Json<SaveAllResponse> 
             saved: vec![],
             failed: vec![],
             deleted: vec![],
-            backups: vec![],
         });
     }
 
+    // Serialize saves so concurrent requests cannot interleave their
+    // read-modify-write of the in-memory docs or overwrite each other.
+    let _guard = PROJECT_STATE.write_lock.lock().await;
+
     for (mdoc_path, selections) in &request.selections {
-        match write_mdoc_with_selections(mdoc_path, selections) {
-            Ok(backup_path) => {
-                match PROJECT_STATE.update_tilt_series_frames(mdoc_path, selections).await {
-                    Ok(()) => {
-                        saved.push(mdoc_path.clone());
-                        backups.push(backup_path);
+        let path = Path::new(mdoc_path);
+        if !path.exists() {
+            failed.push(format!("{mdoc_path}: file not found"));
+            continue;
+        }
+
+        // Saves are rebuilt from the in-memory parsed doc (kept in sync with
+        // the last successful write), never re-read from the working mdoc.
+        let Some(doc) = PROJECT_STATE.get_mdoc_doc(mdoc_path).await else {
+            failed.push(format!("{mdoc_path}: not loaded, rescan project"));
+            continue;
+        };
+
+        // Make sure the original snapshot exists (normally created at scan).
+        if let Err(e) = ensure_original_backup(path) {
+            failed.push(format!("{mdoc_path}: {e}"));
+            continue;
+        }
+
+        let filtered = apply_selections(&doc, selections);
+
+        // Every frame deselected: back up (already ensured above) and delete
+        // the mdoc from disk, dropping it from the in-memory state entirely.
+        if filtered.blocks().is_empty() {
+            match std::fs::remove_file(path) {
+                Ok(()) => {
+                    if let Some(ts) = PROJECT_STATE.take_tilt_series_by_mdoc_path(mdoc_path).await {
+                        purge_preview_artifacts(&ts.id).await;
                     }
+                    deleted.push(mdoc_path.clone());
+                }
+                Err(e) => {
+                    tracing::error!("Failed to delete {}: {}", mdoc_path, e);
+                    failed.push(format!("{mdoc_path}: {e}"));
+                }
+            }
+            continue;
+        }
+
+        match write_mdoc_direct(path, &filtered) {
+            Ok(()) => {
+                // Keep the in-memory document in sync with what was written
+                // so later saves build from the current content instead of
+                // resurrecting previously removed frames.
+                PROJECT_STATE.set_mdoc_doc(mdoc_path, filtered).await;
+                match PROJECT_STATE
+                    .update_tilt_series_frames(mdoc_path, selections)
+                    .await
+                {
+                    Ok(()) => saved.push(mdoc_path.clone()),
                     Err(e) => {
                         tracing::warn!("{}: in-memory state update failed: {}", mdoc_path, e);
                         failed.push(format!("{mdoc_path}: {e}"));
@@ -201,24 +255,34 @@ async fn save_all(Json(request): Json<SaveAllRequest>) -> Json<SaveAllResponse> 
 
     let success = failed.is_empty();
     let message = if success {
-        format!("Saved {} mdoc files", saved.len())
+        format!(
+            "Saved {} mdoc files, deleted {} mdocs",
+            saved.len(),
+            deleted.len()
+        )
     } else {
-        format!("Saved {} mdoc files, {} failed", saved.len(), failed.len())
+        format!(
+            "Saved {} mdoc files, deleted {} mdocs, {} failed",
+            saved.len(),
+            deleted.len(),
+            failed.len()
+        )
     };
 
     Json(SaveAllResponse {
         success,
         saved,
         failed,
-        deleted: vec![],
+        deleted,
         message,
-        backups,
     })
 }
 
 async fn delete_all(Json(request): Json<DeleteAllRequest>) -> Json<Value> {
     let mut deleted = Vec::new();
     let mut failed = Vec::new();
+
+    let _guard = PROJECT_STATE.write_lock.lock().await;
 
     for mdoc_path_str in &request.mdoc_paths {
         let mdoc_path = Path::new(mdoc_path_str);
@@ -227,24 +291,25 @@ async fn delete_all(Json(request): Json<DeleteAllRequest>) -> Json<Value> {
             continue;
         }
 
-        // Create a timestamped backup and then delete the original.
-        // We never overwrite `.mdoc.bak`; the permanent original snapshot
-        // (created on first save) stays untouched.
-        match create_timestamped_backup(mdoc_path) {
-            Ok(_backup) => {
-                // Delete original
-                match std::fs::remove_file(mdoc_path) {
-                    Ok(_) => {
-                        PROJECT_STATE.remove_tilt_series_by_mdoc_path(mdoc_path_str).await;
-                        deleted.push(mdoc_path_str.clone());
-                    }
-                    Err(e) => {
-                        failed.push(format!("{mdoc_path_str}: {e}"));
-                    }
+        // Ensure the original snapshot exists before deleting; an existing
+        // `.mdoc.bak` is never overwritten.
+        if let Err(e) = ensure_original_backup(mdoc_path) {
+            failed.push(format!("{mdoc_path_str}: {e}"));
+            continue;
+        }
+
+        match std::fs::remove_file(mdoc_path) {
+            Ok(_) => {
+                if let Some(ts) = PROJECT_STATE
+                    .take_tilt_series_by_mdoc_path(mdoc_path_str)
+                    .await
+                {
+                    purge_preview_artifacts(&ts.id).await;
                 }
+                deleted.push(mdoc_path_str.clone());
             }
             Err(e) => {
-                failed.push(format!("{mdoc_path_str}: backup failed - {e}"));
+                failed.push(format!("{mdoc_path_str}: {e}"));
             }
         }
     }
@@ -255,4 +320,25 @@ async fn delete_all(Json(request): Json<DeleteAllRequest>) -> Json<Value> {
         "failed": failed,
         "message": format!("Deleted {} mdoc files, {} failed", deleted.len(), failed.len())
     }))
+}
+
+/// Drop everything the renderer and caches hold for a removed tilt series:
+/// queued jobs, in-memory previews and the disk preview directory
+/// (`<png_dir>/<ts_id>/`).
+async fn purge_preview_artifacts(ts_id: &str) {
+    render::invalidate_tilt_series(ts_id);
+    let png_dir = PROJECT_STATE
+        .config
+        .read()
+        .await
+        .as_ref()
+        .map(|cfg| cfg.png_dir.clone());
+    if let Some(dir) = png_dir {
+        let target = Path::new(&dir).join(ts_id);
+        if let Err(e) = std::fs::remove_dir_all(&target)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("Failed to remove preview dir {}: {e}", target.display());
+        }
+    }
 }

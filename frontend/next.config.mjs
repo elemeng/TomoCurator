@@ -6,7 +6,7 @@ const nextConfig = {
     ignoreBuildErrors: true,
   },
   experimental: {
-    optimizePackageImports: ["lucide-react", "@base-ui/react"],
+    optimizePackageImports: ["@hugeicons/core-free-icons", "@hugeicons/react"],
   },
 };
 

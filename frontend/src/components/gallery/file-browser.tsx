@@ -2,16 +2,18 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { listDirectory } from '@/lib/api';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Button } from '@/components/arc/button/button';
+import { SearchField } from '@/components/arc/search-field/search-field';
+import { Icon } from '@/components/arc/lib/icons';
+import { Dialog, DialogContent } from '@/components/arc/dialog/dialog';
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog';
-import { FolderIcon, FileIcon, HomeIcon, ArrowUpIcon, SearchIcon, EyeIcon, EyeOffIcon } from 'lucide-react';
+  ArrowUp01Icon,
+  EyeIcon,
+  EyeOffIcon,
+  File01Icon,
+  Folder01Icon,
+  Home01Icon,
+} from '@hugeicons/core-free-icons';
 
 interface FileEntry {
   name: string;
@@ -109,148 +111,162 @@ export function FileBrowser({ open, onOpenChange, onSelect, initialPath, title }
     }
   }, [selectedDir, onSelect, onOpenChange]);
 
+  const rowSelected = (entry: FileEntry) => {
+    const fullPath = currentPath === '/' ? `/${entry.name}` : `${currentPath}/${entry.name}`;
+    return selectedDir === fullPath;
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-w-2xl h-[600px] flex flex-col p-0 gap-0"
-        onClose={() => onOpenChange(false)}
+        title={title || 'Select Directory'}
+        description={currentPath || 'Root'}
+        className="flex max-h-[min(600px,calc(100dvh-3rem))] max-w-[42rem] flex-col overflow-hidden"
       >
-        <DialogHeader className="p-4 pb-0">
-          <DialogTitle>{title || 'Select Directory'}</DialogTitle>
-        </DialogHeader>
-
-        {/* Search bar */}
-        <div className="flex items-center gap-2 px-4 pt-2">
-          <div className="relative flex-1">
-            <SearchIcon className="absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              placeholder="Filter files..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-8"
-            />
+        <div className="flex min-h-0 flex-1 flex-col gap-[var(--space-3)]">
+          {/* Search bar */}
+          <div className="flex items-end gap-[var(--space-2)]">
+            <div className="min-w-0 flex-1">
+              <SearchField
+                label="Filter files"
+                placeholder="Filter files..."
+                value={searchTerm}
+                onValueChange={setSearchTerm}
+              />
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowHidden(!showHidden)}
+              title={showHidden ? 'Hide hidden files' : 'Show hidden files'}
+              aria-label={showHidden ? 'Hide hidden files' : 'Show hidden files'}
+              aria-pressed={showHidden}
+              style={{ height: 'var(--control-height-md)' }}
+            >
+              <Icon icon={showHidden ? EyeOffIcon : EyeIcon} size={16} />
+              Hidden
+            </Button>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowHidden(!showHidden)}
-            title={showHidden ? 'Hide hidden files' : 'Show hidden files'}
-            className="shrink-0"
-          >
-            {showHidden ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
-            <span className="ml-1 text-xs">.{showHidden ? '' : ''}</span>
-          </Button>
-        </div>
 
-        {/* Breadcrumb navigation */}
-        <div className="flex items-center gap-1 px-4 pt-2 text-sm text-muted-foreground">
-          <Button variant="ghost" size="sm" onClick={navigateHome} className="h-7 px-2">
-            <HomeIcon className="h-4 w-4" />
-          </Button>
-          <Button variant="ghost" size="sm" onClick={navigateUp} className="h-7 px-2">
-            <ArrowUpIcon className="h-4 w-4" />
-          </Button>
-          <span className="mx-1 text-xs truncate max-w-[300px]" title={currentPath}>
-            {currentPath || 'Root'}
-          </span>
-        </div>
-
-        {/* Breadcrumb path links */}
-        <div className="flex flex-wrap items-center gap-1 px-4 pb-2 text-xs">
-          <button
-            className="text-primary hover:underline"
-            onClick={() => navigateToBreadcrumb(-1)}
-          >
-            /
-          </button>
-          {breadcrumbs.map((crumb, i) => (
-            <span key={i} className="flex items-center gap-1">
-              <span className="text-muted-foreground">/</span>
-              <button
-                className={`hover:underline ${i === breadcrumbs.length - 1 ? 'font-medium text-foreground' : 'text-primary'}`}
-                onClick={() => navigateToBreadcrumb(i)}
-              >
-                {crumb}
-              </button>
-            </span>
-          ))}
-        </div>
-
-        {/* File listing */}
-        <div className="flex-1 overflow-auto px-4 pb-4">
-          {error && (
-            <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">{error}</div>
-          )}
-
-          {isLoading ? (
-            <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
-              Loading...
-            </div>
-          ) : filteredEntries.length === 0 ? (
-            <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
-              {searchTerm ? `No files match "${searchTerm}"` : 'Directory is empty'}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-0.5">
-              {filteredEntries.map((entry) => (
+          {/* Breadcrumb navigation */}
+          <div className="flex flex-wrap items-center gap-[var(--space-1)] text-[length:var(--text-xs)]">
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnly
+              onClick={navigateHome}
+              aria-label="Go to root"
+              title="Go to root"
+            >
+              <Icon icon={Home01Icon} size={16} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnly
+              onClick={navigateUp}
+              aria-label="Go to parent directory"
+              title="Go to parent directory"
+            >
+              <Icon icon={ArrowUp01Icon} size={16} />
+            </Button>
+            <button
+              type="button"
+              className="cursor-pointer text-[var(--text-secondary)] hover:text-[var(--foreground)]"
+              onClick={() => navigateToBreadcrumb(-1)}
+            >
+              /
+            </button>
+            {breadcrumbs.map((crumb, i) => (
+              <span key={i} className="flex items-center gap-[var(--space-1)]">
+                <span className="text-[var(--text-muted)]">/</span>
                 <button
-                  key={entry.name}
-                  className={`flex items-center gap-3 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-accent ${
-                    selectedDir ===
-                    (currentPath === '/'
-                      ? `/${entry.name}`
-                      : `${currentPath}/${entry.name}`)
-                      ? 'bg-accent'
-                      : ''
+                  type="button"
+                  className={`cursor-pointer hover:text-[var(--foreground)] ${
+                    i === breadcrumbs.length - 1
+                      ? 'font-medium text-[var(--foreground)]'
+                      : 'text-[var(--text-secondary)]'
                   }`}
-                  onClick={() => {
-                    const fullPath =
-                      currentPath === '/'
-                        ? `/${entry.name}`
-                        : `${currentPath}/${entry.name}`;
-                    if (entry.type === 'dir') {
-                      setSelectedDir(fullPath);
-                      // Double-click navigates into directory
-                    } else {
-                      setSelectedDir(fullPath);
-                    }
-                  }}
-                  onDoubleClick={() => {
-                    if (entry.type === 'dir') {
-                      navigateTo(entry.name);
-                    }
-                  }}
+                  onClick={() => navigateToBreadcrumb(i)}
                 >
-                  {entry.type === 'dir' ? (
-                    <FolderIcon className="h-5 w-5 shrink-0 text-muted-foreground" />
-                  ) : (
-                    <FileIcon className="h-5 w-5 shrink-0 text-muted-foreground" />
-                  )}
-                  <span className="truncate">{entry.name}</span>
-                  {entry.type === 'dir' && (
-                    <span
-                      className="ml-auto text-xs text-primary"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigateTo(entry.name);
-                      }}
-                    >
-                      Open
-                    </span>
-                  )}
+                  {crumb}
                 </button>
-              ))}
-            </div>
-          )}
-        </div>
+              </span>
+            ))}
+          </div>
 
-        <DialogFooter className="border-t p-4">
-          <div className="flex w-full items-center justify-between">
-            <span className="text-xs text-muted-foreground truncate max-w-[300px]">
+          {/* File listing */}
+          <div className="min-h-0 flex-1 overflow-auto rounded-[var(--radius-control)] border border-[var(--border)]">
+            {error && (
+              <div
+                role="alert"
+                className="m-[var(--space-3)] rounded-[var(--radius-control)] border border-[var(--danger)] bg-[color-mix(in_oklab,var(--danger)_10%,var(--surface))] p-[var(--space-3)] text-[length:var(--text-sm)] text-[var(--danger)]"
+              >
+                {error}
+              </div>
+            )}
+
+            {isLoading ? (
+              <div className="flex h-full items-center justify-center p-[var(--space-6)] text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                Loading...
+              </div>
+            ) : filteredEntries.length === 0 ? (
+              <div className="flex h-full items-center justify-center p-[var(--space-6)] text-[length:var(--text-sm)] text-[var(--text-muted)]">
+                {searchTerm ? `No files match "${searchTerm}"` : 'Directory is empty'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 p-[var(--space-2)]">
+                {filteredEntries.map((entry) => (
+                  <div
+                    key={entry.name}
+                    role="option"
+                    aria-selected={rowSelected(entry)}
+                    tabIndex={0}
+                    className={`flex cursor-pointer items-center gap-[var(--space-3)] rounded-[var(--radius-sm)] px-[var(--space-3)] py-[var(--space-2)] text-left text-[length:var(--text-sm)] transition-colors hover:bg-[var(--surface-muted)] ${
+                      rowSelected(entry) ? 'bg-[var(--accent-soft)]' : ''
+                    }`}
+                    onClick={() => {
+                      const fullPath =
+                        currentPath === '/'
+                          ? `/${entry.name}`
+                          : `${currentPath}/${entry.name}`;
+                      setSelectedDir(fullPath);
+                    }}
+                    onDoubleClick={() => {
+                      if (entry.type === 'dir') {
+                        navigateTo(entry.name);
+                      }
+                    }}
+                  >
+                    <Icon
+                      icon={entry.type === 'dir' ? Folder01Icon : File01Icon}
+                      size={16}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                    {entry.type === 'dir' && (
+                      <button
+                        type="button"
+                        className="shrink-0 cursor-pointer rounded-[var(--radius-sm)] px-[var(--space-2)] py-[var(--space-1)] text-[length:var(--text-xs)] text-[var(--link-accent)] hover:bg-[var(--accent-soft)]"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigateTo(entry.name);
+                        }}
+                      >
+                        Open
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-[var(--space-3)] border-t border-[var(--border)] pt-[var(--space-3)]">
+            <span className="min-w-0 max-w-[60%] truncate text-[length:var(--text-xs)] text-[var(--text-muted)]">
               {selectedDir || 'No directory selected'}
             </span>
-            <div className="flex gap-2">
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
+            <div className="flex shrink-0 gap-[var(--space-2)]">
+              <Button variant="secondary" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
               <Button onClick={handleSelectDir} disabled={!selectedDir}>
@@ -258,7 +274,7 @@ export function FileBrowser({ open, onOpenChange, onSelect, initialPath, title }
               </Button>
             </div>
           </div>
-        </DialogFooter>
+        </div>
       </DialogContent>
     </Dialog>
   );

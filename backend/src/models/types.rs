@@ -53,8 +53,6 @@ pub struct SaveAllResponse {
     pub failed: Vec<String>,
     pub deleted: Vec<String>,
     pub message: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub backups: Vec<String>,
 }
 
 /// Request to delete multiple mdoc files.

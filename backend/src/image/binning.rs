@@ -70,8 +70,6 @@ impl AxisWeights {
         let end = self.offsets[out_idx + 1];
         (self.first[out_idx], &self.values[start..end])
     }
-
-
 }
 
 /// Resize a 2D f32 image to `new_w × new_h` with a Lanczos-3 filter.
@@ -83,11 +81,7 @@ impl AxisWeights {
 /// 2. Horizontal pass over output rows, parallelized with `rayon`.
 ///
 /// Values are not clamped: the caller's contrast step clamps to `[0, 1]`.
-pub fn resize_lanczos3(
-    arr: &Array2<f32>,
-    new_w: usize,
-    new_h: usize,
-) -> Array2<f32> {
+pub fn resize_lanczos3(arr: &Array2<f32>, new_w: usize, new_h: usize) -> Array2<f32> {
     let (h, w) = arr.dim();
     if h == 0 || w == 0 || new_h == 0 || new_w == 0 {
         return Array2::zeros((new_h, new_w));
@@ -233,7 +227,9 @@ mod tests {
         let (h, w) = (24, 31);
         // image's f32 sampling path clamps to [0, 1], so keep the test fixture
         // in that range for an apples-to-apples comparison.
-        let src: Vec<f32> = (0..h * w).map(|i| ((i * 37) % 101) as f32 / 100.0).collect();
+        let src: Vec<f32> = (0..h * w)
+            .map(|i| ((i * 37) % 101) as f32 / 100.0)
+            .collect();
         let arr = Array2::from_shape_vec((h, w), src.clone()).expect("build array");
 
         let (new_h, new_w) = (6, 8);

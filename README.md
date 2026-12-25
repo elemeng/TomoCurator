@@ -16,8 +16,7 @@ Point your browser at it, scan a project directory, and start curating.
 
 Download `TomoCurator-*.tar.gz` from the [releases page](https://github.com/elemeng/TomoCurator/releases).
 
-No Rust, Bun, Node.js, or any other toolchain is required — the tarball is fully self-contained.
-The backend binary is **statically linked with musl** — it runs on **any Linux distribution** regardless of glibc version.
+No Rust, Bun, Node.js, or any other toolchain is required — the tarball is fully self-contained and contains a **single statically linked executable** (`tomocurator`) with the web UI embedded. It runs on **any Linux distribution** regardless of glibc version.
 
 ### 2. Unpack on the machine where your data lives
 
@@ -31,7 +30,7 @@ The server should run on the same machine (or same network filesystem) where you
 ### 3. Run the server
 
 ```bash
-./run.sh
+./tomocurator
 ```
 
 The server listens on port **8088** by default. If the port is busy, it automatically tries the next one.
@@ -44,7 +43,7 @@ On any computer that has network access to the server, open:
 http://<server-ip>:8088
 ```
 
-That's it. You will see the **CryoET Tilt Series Curator** interface. Click **Scan Project**, point it at your mdoc and MRC directories, and start curating.
+That's it. You will see the **CryoET Tilt Series Curator** interface. Click **LoadTomo**, point it at your mdoc and MRC directories, and start curating.
 
 ---
 
@@ -59,7 +58,7 @@ That's it. You will see the **CryoET Tilt Series Curator** interface. Click **Sc
 > cd ~/curation
 > tar xzf TomoCurator-20260715.tar.gz
 > cd TomoCurator-release
-> ./run.sh
+> ./tomocurator
 > ```
 >
 > The server starts and prints:
@@ -74,7 +73,7 @@ That's it. You will see the **CryoET Tilt Series Curator** interface. Click **Sc
 > http://10.20.30.40:8088
 > ```
 >
-> He clicks **Scan Project**, fills in his mdoc and MRC directories, and starts curating.
+> He clicks **LoadTomo**, fills in his mdoc and MRC directories, and starts curating.
 
 ---
 
@@ -83,20 +82,20 @@ That's it. You will see the **CryoET Tilt Series Curator** interface. Click **Sc
 If port 8088 is occupied, set a custom one:
 
 ```bash
-PORT=9090 ./run.sh
+PORT=9090 ./tomocurator
 ```
 
 Or let it auto-scan a range:
 
 ```bash
-PORT=8088 PORT_MAX_TRIES=100 ./run.sh
+PORT=8088 PORT_MAX_TRIES=100 ./tomocurator
 ```
 
 ---
 
 ### Stopping the server
 
-Press `Ctrl+C` in the terminal where `run.sh` is running.
+Press `Ctrl+C` in the terminal where `tomocurator` is running.
 
 ---
 
@@ -113,9 +112,10 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 - **Streaming Scan** — The scan endpoint streams results as NDJSON: each tilt series card appears with loading placeholders as soon as its mdoc is parsed
 - **Image Matching** — Each mdoc SubFramePath filename stem (extension stripped) resolves directly to `<image_dir>/<stem>.mrc` (`.eer`/`.tif` in the mdoc map to `.mrc` on disk). No directory scan.
 - **Single-Slice MRC** — Only single-slice MRC files (`nz = 1`) are accepted; multi-slice volumes are rejected with a clear error message
+- **ARC UI** — UI built with free ARC UI components and design tokens (`@uiarc` shadcn registry, `src/components/arc/`); light/dark theme switch via `data-theme`
 - **High Performance** — Lossless WebP previews (PNG still available), LRU preview caching (2GB), background render pool, parallel SIMD image pipeline, O(1) exact-stem image matching, HTTP compression (gzip/brotli), immutable static asset caching
 - **MRC Support** — Reads MRC mode 0/1/2/6/12 (Int8, Int16, Float32, Uint16, Float16) and TIFF files
-- **Automatic Backups** — Timestamped `.mdoc.{timestamp}.bak` files on every destructive operation
+- **Original Snapshot** — During scan, each mdoc is copied to `<name>.mdoc.bak` once (an existing `.mdoc.bak` is never overwritten). Parsed mdoc documents are kept in backend memory (`HashMap`); saves rebuild the file from the in-memory copy and overwrite the working mdoc directly (no temp file / rename)
 - **Self-contained** — No Rust, Bun, Node.js, or Python required at runtime
 
 ---
@@ -128,7 +128,7 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 | GET | `/api/mdoc/list` | List all tilt series |
 | GET | `/api/mdoc/{ts_id}` | Get specific tilt series |
 | POST | `/api/mdoc/save-all` | Save frame selections for multiple mdocs |
-| POST | `/api/mdoc/delete-all` | Delete mdoc files (with timestamped backup) |
+| POST | `/api/mdoc/delete-all` | Delete mdoc files (keeps `.mdoc.bak` original snapshot) |
 | POST | `/api/preview/{ts_id}/warm?bin=8&format=webp` | Optional: wait for the render pool to finish all previews of a tilt series (the UI uses per-frame GETs) |
 | GET | `/api/preview/{ts_id}/{frame_id}?bin=8&format=webp` | Get preview of a frame. `format=webp` (default) or `format=png` |
 | GET | `/api/files/user-home` | User home directory |
@@ -146,19 +146,33 @@ Press `Ctrl+C` in the terminal where `run.sh` is running.
 | **Bun** | 1.3+ | Frontend runtime & package manager (with `bun install` / `bun run build`) |
 | **Rust** | 1.90+ | Backend compiler (edition 2024; `wide 1.8` requires 1.90) |
 
-### Build release tarball
+### Build
+
+The backend crate embeds the built frontend (`backend/frontend-dist/`, a
+committed copy of `frontend/out`), so it is a single self-contained binary.
 
 ```bash
-# Prerequisites: musl-gcc (for fully static binary)
-# Ubuntu/Debian: sudo apt install musl-tools
-# Fedora/RHEL:   sudo dnf install musl-gcc
-
-./build-release.sh
+./build.sh          # fully static musl binary — runs on any Linux distro (default)
+./build.sh --host   # dynamic binary against the host glibc (not portable)
 ```
 
-This produces `TomoCurator-{date}.tar.gz` — the same format as the downloadable releases.
+The binary is `backend/target/x86_64-unknown-linux-musl/release/tomocurator`
+(or `backend/target/release/tomocurator` with `--host`); copy it anywhere and
+run it. Note: a host-target build links against the build machine's glibc and
+fails on older systems (`GLIBC_2.xx not found`) — always use the default musl
+build for distribution. CI (`.github/workflows/release.yml`) does the same steps and
+packages the musl binary as the release tarball.
 
-The backend is built with `x86_64-unknown-linux-musl` target, producing a **fully statically linked binary** that runs on any Linux distribution without any dependencies.
+### Install from crates.io
+
+```bash
+cargo install tomocurator
+tomocurator            # opens on http://localhost:8088
+```
+
+The published crate embeds the built frontend from `backend/frontend-dist/`,
+so `cargo install` yields a single self-contained binary with no frontend
+source in the package.
 
 ### Development mode
 
@@ -174,13 +188,25 @@ Open http://localhost:3000 (Next.js dev server with hot reload).
 
 **Note:** In production, the Rust backend serves both the API and the static frontend on a single port. In dev mode, the frontend dev server runs on port 3000 and the backend on 8088; set `NEXT_PUBLIC_API_BASE` so the frontend knows where to find the API.
 
+### Debug diagnostics
+
+```bash
+./tomocurator --debug        # or -d / TOMOCURATOR_DEBUG=1
+```
+
+Adds DEBUG-level output (off by default):
+
+- **Per render job**: result (rendered / cached / failed), total ms, plus the per-phase breakdown `read / bin / contrast / encode / write` and output size
+- **Per HTTP request**: `METHOD path -> status in Xms`
+- **Once per second (`perf`)**: render throughput `fps`, jobs completed / rendered / cached / failed, queue depth, in-flight jobs, average job ms, process and system CPU cores used (`N/nproc`), RSS, and HTTP `req/s` + average request latency
+
 ### Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `8088` | Backend listen port |
 | `PORT_MAX_TRIES` | `10` | Number of ports to try if busy |
-| `FRONTEND_DIR` | `./frontend` | Path to static frontend files |
+| `FRONTEND_DIR` | (embedded) | Serve static files from this directory instead of embedded UI |
 | `CORS_ORIGIN` | (any) | Restrict CORS to a specific origin (e.g. `http://localhost:3000`) |
 | `NEXT_PUBLIC_API_BASE` | (empty) | Dev-mode API base URL (frontend) |
 | `PREVIEW_WORKERS` | `nproc` (min 2) | Number of background preview render workers |
@@ -202,11 +228,8 @@ TomoCurator/
 │   └── Cargo.toml
 ├── e2e/               # End-to-end test (Playwright)
 ├── test/              # Test data (mdoc, mrc)
-├── docs/              # Documentation
-├── scripts/           # Launcher scripts
-├── build-release.sh   # Release tarball builder
-├── test.sh            # Integration test script
-└── port_free.sh       # Port scanning utility
+├── build.sh           # Local build (frontend -> embedded -> cargo build --release)
+└── test.sh            # Release binary smoke test
 ```
 
 ### Image pipeline
@@ -227,7 +250,7 @@ Operates entirely in **f32** precision. Source data is read in its native mode a
 cd backend && cargo test              # Backend unit tests (matcher, reader, Lanczos-3, SIMD, encoders)
 bun install && bunx playwright install chromium   # one-time browser install for E2E
 bun run e2e/scan-and-view.ts          # E2E test (Playwright)
-./test.sh                             # Full release pipeline test
+./test.sh                             # Release binary smoke test
 ```
 
 ---

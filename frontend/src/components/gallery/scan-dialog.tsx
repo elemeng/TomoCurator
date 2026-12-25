@@ -3,17 +3,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { fetchUserHome } from '@/lib/api';
 import type { ScanConfig } from '@/lib/types';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { FolderIcon } from 'lucide-react';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog';
+import { Button } from '@/components/arc/button/button';
+import { Input } from '@/components/arc/input/input';
+import { Icon } from '@/components/arc/lib/icons';
+import { Folder01Icon } from '@hugeicons/core-free-icons';
+import { Dialog, DialogContent } from '@/components/arc/dialog/dialog';
 import { FileBrowser } from './file-browser';
 
 const STORAGE_KEY = 'ts_scan_config';
@@ -139,54 +133,55 @@ export function ScanDialog({ open, onOpenChange, onScan }: ScanDialogProps) {
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent
-          className="sm:max-w-lg"
-          onClose={() => onOpenChange(false)}
+          title="LoadTomo"
+          description="Directories containing mdoc files, MRC images, and preview output."
+          className="max-w-[32rem]"
         >
-          <DialogHeader>
-            <DialogTitle>Scan Project Directory</DialogTitle>
-          </DialogHeader>
-
-          <div className="grid gap-4 py-4">
+          <div className="flex flex-col gap-[var(--space-4)]">
             {error && (
-              <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+              <div
+                role="alert"
+                className="rounded-[var(--radius-control)] border border-[var(--danger)] bg-[color-mix(in_oklab,var(--danger)_10%,var(--surface))] p-[var(--space-3)] text-[length:var(--text-sm)] text-[var(--danger)]"
+              >
                 {error}
               </div>
             )}
 
             {(['mdoc_dir', 'image_dir', 'png_dir'] as DirField[]).map((field) => (
-              <div key={field} className="grid gap-2">
-                <Label htmlFor={field}>{dirLabel(field)}</Label>
-                <div className="flex gap-2">
+              <div key={field} className="flex items-end gap-[var(--space-2)]">
+                <div className="min-w-0 flex-1">
                   <Input
                     id={field}
+                    label={dirLabel(field)}
                     value={config[field]}
                     onChange={(e) => updateField(field, e.target.value)}
                     placeholder={dirPlaceholder(field)}
-                    className="flex-1"
                   />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    onClick={() => openBrowser(field)}
-                    title={`Browse for ${dirLabel(field)}`}
-                  >
-                    <FolderIcon className="h-4 w-4" />
-                  </Button>
                 </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  iconOnly
+                  onClick={() => openBrowser(field)}
+                  aria-label={`Browse for ${dirLabel(field)}`}
+                  title={`Browse for ${dirLabel(field)}`}
+                  style={{ height: "var(--control-height-md)", width: "var(--control-height-md)" }}
+                >
+                  <Icon icon={Folder01Icon} size={16} />
+                </Button>
               </div>
             ))}
 
+            <div className="flex justify-end gap-[var(--space-2)]">
+              <Button variant="secondary" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button onClick={handleScan} loading={isScanning}>
+                {isScanning ? 'Scanning...' : 'Scan'}
+              </Button>
+            </div>
           </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button onClick={handleScan} disabled={isScanning}>
-              {isScanning ? 'Scanning...' : 'Scan'}
-            </Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
 
