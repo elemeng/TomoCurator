@@ -13,14 +13,12 @@
     tsId,
     mdocPath,
     frame,
-    thumbSize,
     bin,
     deleted = false,
   }: {
     tsId: string;
     mdocPath: string;
     frame: Frame;
-    thumbSize: number;
     bin: number;
     deleted?: boolean;
   } = $props();
@@ -45,7 +43,7 @@
     class="p-[var(--space-1)] {deleted
       ? 'rounded-[var(--radius-sm)] border-2 border-dashed border-[var(--tone-rose)]'
       : ''}"
-    style="width: {thumbSize}px; height: {thumbSize}px"
+    style="width: var(--thumb-size, 128px); height: var(--thumb-size, 128px)"
   >
     {#if entry.status === "error"}
       <div

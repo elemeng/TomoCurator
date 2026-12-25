@@ -1,13 +1,15 @@
 <script lang="ts">
+  import { SvelteSet } from "svelte/reactivity";
   import { appState, setTiltSeries, hydrateApp } from "$lib/store.svelte";
   import {
     clearAllSelections,
     getFrameSelection,
     getSelectionsSnapshot,
+    seedSelections,
     setBatchSelection,
   } from "$lib/selection.svelte";
   import { saveAll, scanProject, listTiltSeries } from "$lib/api";
-  import { clearCache, loadTiltSeriesPreviews } from "$lib/cache";
+  import { clearCache, loadTiltSeriesPreviews, prunePreviewEntries, seedPreviewEntries } from "$lib/cache";
   import {
     setLoadingSeries,
     setLoadingProgress,
@@ -31,8 +33,10 @@
     { value: "8", label: "8x" },
   ];
 
-  let expandedTs = $state<Set<string>>(new Set());
-  let selectedTsIds = $state<Set<string>>(new Set());
+  // SvelteSet: `has(id)` is per-key reactive, so toggling one card/TS does
+  // not re-evaluate every card's props.
+  let expandedTs = new SvelteSet<string>();
+  let selectedTsIds = new SvelteSet<string>();
   let thumbSize = $state(128);
   let bin = $state(8);
   let isSaving = $state(false);
@@ -50,7 +54,22 @@
 
   const tiltSeries = $derived(appState.tiltSeries);
 
+  const EMPTY_FRAMES: Frame[] = [];
+
   hydrateApp();
+
+  // Register per-frame preview keys and expansion/selection entries BEFORE
+  // cards mount: every thumbnail then subscribes only to its own key instead
+  // of the store's global insert version (which would make a 1200-preview
+  // stream O(n^2)).
+  $effect.pre(() => {
+    const series = appState.tiltSeries;
+    const b = bin;
+    for (const ts of series) {
+      seedPreviewEntries(ts, b);
+      seedSelections(ts);
+    }
+  });
 
   // Load persisted display settings on mount.
   $effect(() => {
@@ -75,31 +94,29 @@
   $effect(() => {
     if (tiltSeries.length > 0 && !hasInitiallyExpanded) {
       hasInitiallyExpanded = true;
-      expandedTs = new Set(tiltSeries.map((ts) => ts.id));
-      selectedTsIds = new Set(tiltSeries.map((ts) => ts.id));
+      for (const ts of tiltSeries) {
+        expandedTs.add(ts.id);
+        selectedTsIds.add(ts.id);
+      }
     }
   });
 
   function toggleTs(tsId: string) {
-    const next = new Set(expandedTs);
-    if (next.has(tsId)) next.delete(tsId);
-    else next.add(tsId);
-    expandedTs = next;
+    if (expandedTs.has(tsId)) expandedTs.delete(tsId);
+    else expandedTs.add(tsId);
   }
 
   function expandAll() {
-    expandedTs = new Set(tiltSeries.map((ts) => ts.id));
+    for (const ts of tiltSeries) expandedTs.add(ts.id);
   }
 
   function collapseAll() {
-    expandedTs = new Set();
+    expandedTs.clear();
   }
 
   function toggleTsSelection(tsId: string) {
-    const next = new Set(selectedTsIds);
-    if (next.has(tsId)) next.delete(tsId);
-    else next.add(tsId);
-    selectedTsIds = next;
+    if (selectedTsIds.has(tsId)) selectedTsIds.delete(tsId);
+    else selectedTsIds.add(tsId);
   }
 
   async function loadAllPreviews(series: TiltSeries[], targetBin: number) {
@@ -135,6 +152,12 @@
           collected.push(ts);
           scanPhase = "scanning-mdocs";
           showScanDialog = false;
+          // Expand/select each card as it streams in (instead of only the
+          // first card expanded by the one-shot init effect).
+          expandedTs.add(ts.id);
+          selectedTsIds.add(ts.id);
+          seedPreviewEntries(ts, bin);
+          seedSelections(ts);
           setTiltSeries([...collected]);
         },
         (status) => (scanPhase = status.phase),
@@ -224,8 +247,20 @@
 
       let remainingSeries = tiltSeries;
       try {
-        remainingSeries = await listTiltSeries();
-        setTiltSeries(remainingSeries);
+        const updated = await listTiltSeries();
+        // The backend stores tilt series in a HashMap, so its /list order is
+        // arbitrary. Keep the existing card order (stable DOM, no card jumps /
+        // image re-mounts); append any series we have not seen before.
+        const byPath = new Map(updated.map((ts) => [ts.mdocPath, ts]));
+        const ordered = tiltSeries
+          .map((ts) => byPath.get(ts.mdocPath))
+          .filter((ts): ts is TiltSeries => ts !== undefined);
+        const seen = new Set(ordered.map((ts) => ts.mdocPath));
+        for (const ts of updated) {
+          if (!seen.has(ts.mdocPath)) ordered.push(ts);
+        }
+        remainingSeries = ordered;
+        setTiltSeries(ordered);
       } catch {
         if (deletePaths.length > 0) {
           const deletedSet = new Set(deletePaths);
@@ -242,6 +277,13 @@
       }
       deletedFrames = removedFrames;
 
+      // Refresh originals from the reloaded frames, then reset overrides to
+      // those defaults (keeps every seeded per-key source in place). Also
+      // drop preview entries of removed frames (frees blob URLs).
+      for (const ts of remainingSeries) {
+        seedSelections(ts);
+        prunePreviewEntries(ts.id, new Set(ts.frames.map((f) => f.zIndex)), bin);
+      }
       clearAllSelections();
 
       if (result.failed.length > 0) {
@@ -278,7 +320,10 @@
   }
 </script>
 
-<div class="flex h-screen flex-col overflow-hidden bg-[var(--background)]">
+<div
+  class="flex h-screen flex-col overflow-hidden bg-[var(--background)]"
+  style="--thumb-size: {thumbSize}px"
+>
   <!-- Navbar -->
   <header class="z-50 shrink-0 border-b border-[var(--line)] bg-[var(--surface)]">
     <div
@@ -334,7 +379,10 @@
           <Button
             variant="secondary"
             icon="tick"
-            onclick={() => (selectedTsIds = new Set(tiltSeries.map((t) => t.id)))}
+            onclick={() => {
+              selectedTsIds.clear();
+              for (const t of tiltSeries) selectedTsIds.add(t.id);
+            }}
             aria-label="All"
             title="Select all tilt series"
           >
@@ -343,7 +391,7 @@
           <Button
             variant="secondary"
             icon="cancel"
-            onclick={() => (selectedTsIds = new Set())}
+            onclick={() => selectedTsIds.clear()}
             aria-label="Clear"
             title="Clear tilt series selection"
           >
@@ -498,11 +546,10 @@
             {ts}
             isExpanded={expandedTs.has(ts.id)}
             isSelected={selectedTsIds.has(ts.id)}
-            {thumbSize}
             {bin}
             {sortBy}
             {showDeleted}
-            deletedFrames={deletedFrames.get(ts.mdocPath) ?? []}
+            deletedFrames={deletedFrames.get(ts.mdocPath) ?? EMPTY_FRAMES}
             onToggle={toggleTs}
             onToggleSelection={toggleTsSelection}
           />
@@ -534,7 +581,10 @@
       variant="secondary"
       icon="tick"
       iconOnly
-      onclick={() => (selectedTsIds = new Set(tiltSeries.map((t) => t.id)))}
+      onclick={() => {
+              selectedTsIds.clear();
+              for (const t of tiltSeries) selectedTsIds.add(t.id);
+            }}
       aria-label="All"
       title="Select all tilt series"
     />
@@ -542,7 +592,7 @@
       variant="secondary"
       icon="cancel"
       iconOnly
-      onclick={() => (selectedTsIds = new Set())}
+      onclick={() => selectedTsIds.clear()}
       aria-label="Clear"
       title="Clear tilt series selection"
     />

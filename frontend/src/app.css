@@ -2,6 +2,7 @@
 
 @plugin "daisyui" {
   themes: false;
+  include: modal;
 }
 
 @plugin "daisyui/theme" {

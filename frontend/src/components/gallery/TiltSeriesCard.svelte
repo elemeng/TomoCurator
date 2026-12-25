@@ -14,7 +14,6 @@
     ts,
     isExpanded,
     isSelected,
-    thumbSize,
     bin,
     sortBy,
     showDeleted,
@@ -25,7 +24,6 @@
     ts: TiltSeries;
     isExpanded: boolean;
     isSelected: boolean;
-    thumbSize: number;
     bin: number;
     sortBy: "angle" | "time";
     showDeleted: boolean;
@@ -128,7 +126,7 @@
     <div class="px-[var(--space-4)] pb-[var(--space-4)]">
       <div
         class="grid gap-[var(--space-2)] [content-visibility:auto] [contain-intrinsic-size:auto_160px]"
-        style="grid-template-columns: repeat(auto-fill, minmax({thumbSize}px, 1fr))"
+        style="grid-template-columns: repeat(auto-fill, minmax(var(--thumb-size, 128px), 1fr))"
       >
         {#each sortedFrames as frame (frame.zIndex)}
           <FrameThumbnail
@@ -136,7 +134,6 @@
             mdocPath={ts.mdocPath}
             {frame}
             {bin}
-            {thumbSize}
           />
         {/each}
       </div>
@@ -154,7 +151,7 @@
           </div>
           <div
             class="grid gap-[var(--space-2)]"
-            style="grid-template-columns: repeat(auto-fill, minmax({thumbSize}px, 1fr))"
+            style="grid-template-columns: repeat(auto-fill, minmax(var(--thumb-size, 128px), 1fr))"
           >
             {#each deletedFrames as frame (frame.zIndex)}
               <FrameThumbnail
@@ -162,7 +159,6 @@
                 mdocPath={ts.mdocPath}
                 {frame}
                 {bin}
-                {thumbSize}
                 deleted={true}
               />
             {/each}

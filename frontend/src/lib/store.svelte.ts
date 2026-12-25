@@ -1,4 +1,3 @@
-import { SvelteMap } from "svelte/reactivity";
 import { hydrateSelections } from "./selection.svelte";
 import type { TiltSeries } from "./types";
 
@@ -11,12 +10,15 @@ import type { TiltSeries } from "./types";
 const STORAGE_VERSION_KEY = "ts_storage_version";
 const CURRENT_STORAGE_VERSION = 2;
 
-/** `raw` keeps the big frame array unproxied (no deep $state overhead). */
-export const appState = $state<{ tiltSeries: TiltSeries[] }>({
-  tiltSeries: [],
-});
-
-export const localState = new SvelteMap<string, string>();
+/**
+ * `$state.raw` on a class field keeps the big TiltSeries/Frame arrays unproxied
+ * (no deep-proxy overhead per frame object). Assignment to `tiltSeries` still
+ * notifies readers, which is the only mutation this store performs.
+ */
+class AppState {
+  tiltSeries = $state.raw<TiltSeries[]>([]);
+}
+export const appState = new AppState();
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 

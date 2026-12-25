@@ -18,7 +18,7 @@
   aria-hidden="true"
   class={className}
 >
-  {#each icons[name] as [tag, attrs] (tag + JSON.stringify(attrs))}
+  {#each icons[name] as [tag, attrs], i (i)}
     {#if tag === "path"}
       <path {...attrs} />
     {:else if tag === "rect"}
