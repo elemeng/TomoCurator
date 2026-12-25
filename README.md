@@ -112,7 +112,7 @@ Press `Ctrl+C` in the terminal where `tomocurator` is running.
 - **Streaming Scan** — The scan endpoint streams results as NDJSON: each tilt series card appears with loading placeholders as soon as its mdoc is parsed
 - **Image Matching** — Each mdoc SubFramePath filename stem (extension stripped) resolves directly to `<image_dir>/<stem>.mrc` (`.eer`/`.tif` in the mdoc map to `.mrc` on disk). No directory scan.
 - **Single-Slice MRC** — Only single-slice MRC files (`nz = 1`) are accepted; multi-slice volumes are rejected with a clear error message
-- **Modern lightweight UI** — Vite + Svelte 5 (runes) + Tailwind 4 + daisyUI 5; fine-grained reactivity (`SvelteMap` per frame/preview key) so a frame toggle touches only its checkbox and card counter; light/dark theme switch via `data-theme`; no Motion/Radix overhead
+- **Modern lightweight UI** — Vite + Svelte 5 (runes) + Tailwind 4 + daisyUI 5; fine-grained reactivity (`SvelteMap` per frame/preview key) so a frame toggle touches only its checkbox and card counter; light/dark theme switch via `data-theme`
 - **High Performance** — Lossless WebP previews (PNG still available), LRU preview caching (2GB), background render pool, parallel SIMD image pipeline, O(1) exact-stem image matching, HTTP compression (gzip/brotli), immutable static asset caching
 - **MRC Support** — Reads MRC mode 0/1/2/6/12 (Int8, Int16, Float32, Uint16, Float16) and TIFF files
 - **Original Snapshot** — During scan, each mdoc is copied to `<name>.mdoc.bak` once (an existing `.mdoc.bak` is never overwritten). Parsed mdoc documents are kept in backend memory (`HashMap`); saves rebuild the file from the in-memory copy and overwrite the working mdoc directly (no temp file / rename)

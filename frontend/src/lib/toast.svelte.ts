@@ -32,7 +32,7 @@ declare global {
   }
 }
 
-/** Same call shape as the previous React `toast` helper. */
+/** Toast helpers: `toast.success(title, { description })` etc. */
 export const toast = {
   success: (title: string, opts?: { description?: string }) =>
     push("success", title, opts?.description),

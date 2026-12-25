@@ -1,4 +1,3 @@
-<!-- BEGIN:nextjs-agent-rules -->
 # Frontend Toolchain: Bun + Vite + Svelte 5 + daisyUI 5
 
 ## Runtime
@@ -6,7 +5,6 @@
 - **Bun 1.3+** is the JavaScript/TypeScript runtime and package manager.
 - **`node` / `npm` / `npx` are NOT available** — use `bun` / `bunx` and `bun run <script>`.
 - `bun.lock` is the lockfile; restore dependencies with `bun install` (CI: `bun install --frozen-lockfile`).
-- Deno has been retired from this project (the former `deno.json` / `deno.lock` are gone).
 
 ## Commands
 
@@ -27,7 +25,7 @@
 - **`node_modules/`** — managed by `bun install`
 - The root `package.json` / `bun.lock` only exist for the Playwright-based E2E test (`bun run e2e`); the frontend has its own `frontend/package.json` + `frontend/bun.lock`.
 - **`tsconfig.json`** — TypeScript config (`$lib/*` -> `src/lib/*`, `$components/*` -> `src/components/*`)
-- **State**: module-level runes stores (`src/lib/selection.svelte.ts`: `SvelteMap` keyed per frame -> toggling one thumbnail updates only that checkbox + its card count; `src/lib/cache.ts`: `SvelteMap` preview store per key). No React, no Motion, no Radix; icons are inlined SVG paths in `src/lib/icons.ts`.
+- **State**: module-level runes stores (`src/lib/selection.svelte.ts`: `SvelteMap` keyed per frame -> toggling one thumbnail updates only that checkbox + its card count; `src/lib/cache.ts`: `SvelteMap` preview store per key). Icons are inlined SVG paths in `src/lib/icons.ts`.
 
 ## API Calls
 
@@ -41,7 +39,6 @@
 - The binary is fully self-contained (frontend embedded) — no Rust, Bun, or Node needed on the target machine
 - Local build helper: `./build.sh` — frontend build → copy to `backend/frontend-dist` → `cargo build --release --target x86_64-unknown-linux-musl`, producing a fully static binary at `backend/target/x86_64-unknown-linux-musl/release/tomocurator` (default; `--host` builds against host glibc)
 - CI (`.github/workflows/release.yml`) builds the frontend, embeds it, compiles the musl binary and packages it as the release tarball
-<!-- END:nextjs-agent-rules --><!-- END:nextjs-agent-rules -->
 
 ---
 

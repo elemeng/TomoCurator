@@ -1,8 +1,8 @@
 # tomocurator
 
 CryoET Tilt Series Curator — a self-contained Axum backend with an embedded
-Next.js web UI for inspecting and curating cryo-ET tilt series from SerialEM
-`.mdoc` files.
+Vite + Svelte web UI for inspecting and curating cryo-ET tilt series from
+SerialEM `.mdoc` files.
 
 ## Install
 
@@ -15,7 +15,7 @@ Then open http://localhost:8088 (or the port printed at startup).
 
 The binary embeds the built frontend, so no separate frontend directory is
 needed. To serve an external frontend build instead (for development), set
-`FRONTEND_DIR=/path/to/frontend/out`.
+`FRONTEND_DIR=/path/to/frontend/dist` (directory must contain `index.html` and `assets/`).
 
 ## Environment variables
 
