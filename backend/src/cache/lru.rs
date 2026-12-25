@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Cached preview entry: encoded bytes (WebP/PNG), disk mtime, and last-access timestamp for LRU.
+/// Cached preview entry: encoded bytes (WebP/PNG), disk mtime, owning tilt
+/// series (for bulk eviction), and last-access timestamp for LRU.
 pub struct PngCacheEntry {
+    pub ts_id: String,
     pub data: Vec<u8>,
     pub mtime: Option<u64>,
     pub last_accessed: u64,
@@ -96,11 +98,21 @@ impl PngCache {
         self.cache.insert(
             key,
             PngCacheEntry {
+                ts_id: ts_id.to_string(),
                 data,
                 mtime,
                 last_accessed: Self::now(),
             },
         );
         self.current_size += size;
+    }
+
+    /// Evict every cached preview belonging to one tilt series.
+    pub fn remove_ts(&mut self, ts_id: &str) {
+        let before = self.cache.len();
+        self.cache.retain(|_, entry| entry.ts_id != ts_id);
+        if self.cache.len() != before {
+            self.current_size = self.cache.values().map(|entry| entry.data.len()).sum();
+        }
     }
 }

@@ -3,19 +3,25 @@ use std::path::Path;
 use crate::matcher::image_match::ImageMatcher;
 use crate::models::types::{Frame, TiltSeries};
 
-/// Parse an mdoc file using the `emdoc` crate and return a TiltSeries.
-pub fn parse_mdoc_file(mdoc_path: &str, matcher: &ImageMatcher) -> Result<TiltSeries, String> {
+/// Parse an mdoc file using the `emdoc` crate.
+///
+/// Returns the parsed [`TiltSeries`] plus the underlying parsed mdoc document
+/// (kept in memory for later saves, so saves never touch the original file).
+pub fn parse_mdoc_file(
+    mdoc_path: &str,
+    matcher: &ImageMatcher,
+) -> Result<(TiltSeries, emdoc::Mdoc), String> {
     let path = Path::new(mdoc_path);
     if !path.exists() {
         return Err(format!("mdoc file not found: {mdoc_path}"));
     }
 
-    let file = std::fs::File::open(mdoc_path)
-        .map_err(|e| format!("failed to open mdoc file: {e}"))?;
+    let file =
+        std::fs::File::open(mdoc_path).map_err(|e| format!("failed to open mdoc file: {e}"))?;
     let reader = std::io::BufReader::new(file);
 
-    let mdoc = emdoc::Mdoc::from_reader(reader)
-        .map_err(|e| format!("failed to parse mdoc file: {e}"))?;
+    let mdoc =
+        emdoc::Mdoc::from_reader(reader).map_err(|e| format!("failed to parse mdoc file: {e}"))?;
 
     let mut frames: Vec<Frame> = Vec::new();
     let mut angles: Vec<f64> = Vec::new();
@@ -73,10 +79,13 @@ pub fn parse_mdoc_file(mdoc_path: &str, matcher: &ImageMatcher) -> Result<TiltSe
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
 
-    Ok(TiltSeries {
-        id,
-        mdoc_path: path.to_string_lossy().to_string(),
-        frames,
-        angle_range,
-    })
+    Ok((
+        TiltSeries {
+            id,
+            mdoc_path: path.to_string_lossy().to_string(),
+            frames,
+            angle_range,
+        },
+        mdoc,
+    ))
 }

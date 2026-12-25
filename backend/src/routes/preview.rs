@@ -1,10 +1,9 @@
-
 use axum::{
+    Json,
     extract::Path as AxumPath,
     extract::Query,
     http::{HeaderValue, StatusCode, header},
     response::IntoResponse,
-    Json,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +27,9 @@ pub fn router() -> axum::Router {
 
 /// Read the mtime of a file on disk, if it exists.
 fn file_mtime(p: &std::path::Path) -> Option<u64> {
-    std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
+    std::fs::metadata(p)
+        .ok()
+        .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
 }
@@ -100,16 +101,23 @@ async fn get_preview(
 
     // 3. Not cached yet: join the background render queue and wait for the
     //    result (the renderer itself runs at full speed independently).
-    let ts = PROJECT_STATE
-        .get_tilt_series(&ts_id)
-        .await
-        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("tilt series not found: {ts_id}")))?;
+    let ts = PROJECT_STATE.get_tilt_series(&ts_id).await.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("tilt series not found: {ts_id}"),
+        )
+    })?;
 
     let frame = ts
         .frames
         .iter()
         .find(|f| f.z_index == frame_id)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("frame not found: {frame_id}")))?;
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                format!("frame not found: {frame_id}"),
+            )
+        })?;
 
     if frame.mrc_path.starts_with('/') {
         let job = RenderJob {
@@ -122,7 +130,12 @@ async fn get_preview(
         };
         let outcome = tokio::task::spawn_blocking(move || render::wait(job))
             .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("task error: {e}")))?
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("task error: {e}"),
+                )
+            })?
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let disk_mtime = outcome.mtime;
 
@@ -191,10 +204,12 @@ async fn warm_previews(
     let format = ImageFormat::from_query(params.format.as_deref());
     validate_params(bin)?;
 
-    let ts = PROJECT_STATE
-        .get_tilt_series(&ts_id)
-        .await
-        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("tilt series not found: {ts_id}")))?;
+    let ts = PROJECT_STATE.get_tilt_series(&ts_id).await.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("tilt series not found: {ts_id}"),
+        )
+    })?;
 
     let png_dir = PROJECT_STATE
         .config
@@ -225,7 +240,12 @@ async fn warm_previews(
 
     let results = tokio::task::spawn_blocking(move || render::wait_all(jobs))
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("task error: {e}")))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("task error: {e}"),
+            )
+        })?;
 
     let mut frames_out = Vec::new();
     let mut errors = Vec::new();
@@ -299,7 +319,9 @@ fn build_response(
 ) -> impl IntoResponse {
     let ctype = HeaderValue::from_static(format.content_type());
     let mtime_str = disk_mtime.map(|m| m.to_string());
-    let mtime_hdr = mtime_str.as_ref().and_then(|s| HeaderValue::from_str(s).ok());
+    let mtime_hdr = mtime_str
+        .as_ref()
+        .and_then(|s| HeaderValue::from_str(s).ok());
 
     match mtime_hdr {
         Some(hdr) => (

@@ -1,5 +1,6 @@
-import type { TiltSeries } from "./types";
+import { SvelteMap } from "svelte/reactivity";
 import { fetchPng } from "./api";
+import type { TiltSeries } from "./types";
 
 // Cache limits
 const MAX_MEMORY_CACHE = 2 * 1024 * 1024 * 1024; // 2GB
@@ -7,18 +8,17 @@ const MAX_MEMORY_CACHE = 2 * 1024 * 1024 * 1024; // 2GB
 interface MemoryEntry {
   data: Blob;
   size: number;
-  timestamp: number;
   mrcPath: string;
   pngMtime: number;
 }
+/** Insertion-ordered as an LRU: a memory hit moves the entry to the end. */
 const memoryCache = new Map<string, MemoryEntry>();
+let memoryTotal = 0;
 
 // IndexedDB setup
 const DB_NAME = "TsSvCache";
 const DB_VERSION = 3;
 const STORE_NAME = "pngs";
-// Bump the on-disk cache format alongside DB_VERSION. WebP previews are
-// smaller and encode faster than the old PNG previews.
 const CACHE_FORMAT_SUFFIX = "_webp";
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -53,11 +53,8 @@ function initDB(): Promise<IDBDatabase | null> {
 
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onerror = () => done(null);
-    // Never hang if another tab still holds an older-version connection.
     request.onblocked = () => {
-      console.warn(
-        "[cache] IndexedDB open blocked by another tab; continuing without persisted cache",
-      );
+      console.warn("[cache] IndexedDB open blocked by another tab; continuing without persisted cache");
       done(null);
     };
     request.onsuccess = () => {
@@ -68,8 +65,6 @@ function initDB(): Promise<IDBDatabase | null> {
     request.onupgradeneeded = (event) => {
       const database = (event.target as IDBOpenDBRequest).result;
       const oldVersion = event.oldVersion;
-      // Bump version to purge stale cache entries from previous key formats
-      // (v1: PNG {tsId}_{zIndex}_bin{bin}; v3: WebP {tsId}_{zIndex}_bin{bin}_webp)
       if (oldVersion < 3 && database.objectStoreNames.contains(STORE_NAME)) {
         database.deleteObjectStore(STORE_NAME);
       }
@@ -85,15 +80,14 @@ function cacheKey(tsId: string, zIndex: number, bin = 8): string {
   return `${tsId}_${zIndex}_bin${bin}${CACHE_FORMAT_SUFFIX}`;
 }
 
-// ── Preview state store (what thumbnails render) ───────────────
+// ── Preview state (fine-grained reactive: one signal per key) ───
 
 export type PreviewEntry =
   | { status: "loading" }
-  | { status: "ready"; url: string; mtime: number }
+  | { status: "ready"; url: string; mtime: number; blob: Blob }
   | { status: "error"; message: string };
 
-const previews = new Map<string, PreviewEntry>();
-const previewListeners = new Set<() => void>();
+const previews = new SvelteMap<string, PreviewEntry>();
 
 export function previewStoreKey(tsId: string, zIndex: number, bin: number): string {
   return `${tsId}_${zIndex}_bin${bin}`;
@@ -101,39 +95,67 @@ export function previewStoreKey(tsId: string, zIndex: number, bin: number): stri
 
 const LOADING_ENTRY: PreviewEntry = { status: "loading" };
 
+/** Reactive read: subscribing component is notified only when THIS key changes. */
 export function getPreviewEntry(key: string): PreviewEntry {
+  // NOTE: a missing key makes SvelteMap.get track the map's global version
+  // (so any later insert re-runs this reader). `seedPreviewEntries` registers
+  // every frame's key up front so mounted thumbnails only depend on their
+  // own per-key source — this keeps a batch of 1000+ preview arrivals O(n).
   return previews.get(key) ?? LOADING_ENTRY;
 }
 
-export function subscribePreviews(listener: () => void): () => void {
-  previewListeners.add(listener);
-  return () => {
-    previewListeners.delete(listener);
-  };
+/** Register loading placeholders for every frame of a tilt series (once). */
+export function seedPreviewEntries(ts: TiltSeries, bin: number) {
+  for (const frame of ts.frames) {
+    const key = previewStoreKey(ts.id, frame.zIndex, bin);
+    if (!previews.has(key)) previews.set(key, LOADING_ENTRY);
+  }
 }
 
-function notifyPreviewListeners() {
-  for (const listener of previewListeners) listener();
+/** Drop every preview entry of one tilt series (after frames were removed). */
+export function prunePreviewEntries(tsId: string, keepZ: Set<number>, bin: number) {
+  const prefix = `${tsId}_`;
+  const suffix = `_bin${bin}`;
+  for (const key of [...previews.keys()]) {
+    if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
+    const z = Number(key.slice(prefix.length, key.length - suffix.length));
+    if (!keepZ.has(z)) {
+      const entry = previews.get(key);
+      if (entry?.status === "ready") URL.revokeObjectURL(entry.url);
+      previews.delete(key);
+    }
+  }
 }
 
 function setPreviewLoading(key: string) {
   const previous = previews.get(key);
+  if (previous?.status === "loading") return;
   if (previous?.status === "ready") URL.revokeObjectURL(previous.url);
-  previews.delete(key);
+  previews.set(key, LOADING_ENTRY);
 }
 
+/**
+ * Mark a preview ready. If the entry already shows this exact blob (e.g. an
+ * unchanged frame reloaded after a save), keep the existing object URL and
+ * skip the store write when the mtime is unchanged too — no image reload and
+ * no thumbnail flicker.
+ */
 function setPreviewReady(key: string, blob: Blob, mtime: number) {
   const previous = previews.get(key);
+  if (previous?.status === "ready" && previous.blob === blob) {
+    if (previous.mtime !== mtime) {
+      previews.set(key, { status: "ready", url: previous.url, mtime, blob });
+    }
+    return;
+  }
   if (previous?.status === "ready") URL.revokeObjectURL(previous.url);
-  previews.set(key, { status: "ready", url: URL.createObjectURL(blob), mtime });
-  notifyPreviewListeners();
+  previews.set(key, { status: "ready", url: URL.createObjectURL(blob), mtime, blob });
 }
 
 function setPreviewError(key: string, message: string) {
   const previous = previews.get(key);
   if (previous?.status === "ready") URL.revokeObjectURL(previous.url);
   previews.set(key, { status: "error", message });
-  notifyPreviewListeners();
 }
 
 // ── Disk persistence: IndexedDB ────────────────────────────────
@@ -144,7 +166,6 @@ interface StoredPreview {
   pngMtime: number;
 }
 
-/** Read many preview entries in a single readonly IndexedDB transaction. */
 async function readStoredBatch(
   keys: string[],
 ): Promise<Map<string, StoredPreview>> {
@@ -178,7 +199,6 @@ async function readStoredBatch(
   return result;
 }
 
-/** Write many preview entries in a single readwrite IndexedDB transaction. */
 async function writeStoredBatch(
   entries: { key: string; value: StoredPreview }[],
 ): Promise<void> {
@@ -206,29 +226,20 @@ async function writeStoredBatch(
   );
 }
 
-async function evictIfNeeded(size: number): Promise<void> {
-  if (size > MAX_MEMORY_CACHE) return; // single item too large, skip cache
+function dropMemoryEntry(key: string) {
+  const item = memoryCache.get(key);
+  if (!item) return;
+  memoryCache.delete(key);
+  memoryTotal -= item.size;
+}
 
-  let total = 0;
-  for (const item of memoryCache.values()) total += item.size;
-  if (total + size <= MAX_MEMORY_CACHE) return;
-
-  // LRU eviction: repeatedly drop the entry with the oldest timestamp.
-  while (total + size > MAX_MEMORY_CACHE && memoryCache.size > 0) {
-    let oldestKey: string | null = null;
-    let oldestTime = Infinity;
-    for (const [key, item] of memoryCache.entries()) {
-      if (item.timestamp < oldestTime) {
-        oldestTime = item.timestamp;
-        oldestKey = key;
-      }
-    }
-    if (!oldestKey) break;
-    const item = memoryCache.get(oldestKey);
-    if (item) {
-      memoryCache.delete(oldestKey);
-      total -= item.size;
-    }
+/** Evict from the front of the insertion-ordered LRU until the new blob fits. */
+function evictIfNeeded(size: number) {
+  if (size > MAX_MEMORY_CACHE) return;
+  while (memoryTotal + size > MAX_MEMORY_CACHE && memoryCache.size > 0) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    dropMemoryEntry(oldestKey);
   }
 }
 
@@ -238,23 +249,28 @@ function rememberInMemory(
   mrcPath: string,
   pngMtime: number,
 ): void {
-  memoryCache.set(key, {
-    data: blob,
-    size: blob.size,
-    timestamp: Date.now(),
-    mrcPath,
-    pngMtime,
-  });
+  dropMemoryEntry(key);
+  memoryCache.set(key, { data: blob, size: blob.size, mrcPath, pngMtime });
+  memoryTotal += blob.size;
+}
+
+/** Move a memory hit to the most-recently-used end and return it. */
+function touchMemory(key: string): MemoryEntry | undefined {
+  const item = memoryCache.get(key);
+  if (!item) return undefined;
+  memoryCache.delete(key);
+  memoryCache.set(key, item);
+  return item;
 }
 
 /** Clear all cached previews (memory + IndexedDB) and reset the preview store. */
 export async function clearCache(): Promise<void> {
   memoryCache.clear();
+  memoryTotal = 0;
   for (const entry of previews.values()) {
     if (entry.status === "ready") URL.revokeObjectURL(entry.url);
   }
   previews.clear();
-  notifyPreviewListeners();
 
   const database = await initDB();
   if (!database) return;
@@ -277,44 +293,57 @@ export async function clearCache(): Promise<void> {
 
 // ── Tilt-series preview load ───────────────────────────────────
 
-/**
- * Load every preview of one tilt series, one tilt series at a time.
- *
- * There is no group-wide `warm` barrier: each frame is fetched with a
- * concurrent GET (`CONCURRENCY = 12`). The backend already renders previews
- * in its background pool as they are discovered during the scan, so each
- * GET resolves the moment that single frame is ready — thumbnails appear
- * progressively as blobs arrive.
- *
- * Frames already in the memory/IndexedDB cache (same `mrcPath`, MRC sources
- * are immutable) are served locally without a request.
- */
 export async function loadTiltSeriesPreviews(
   ts: TiltSeries,
   bin: number,
   onProgress?: (done: number, total: number) => void,
 ): Promise<{ success: number; failed: number }> {
   const total = ts.frames.length;
-  for (const frame of ts.frames) {
-    setPreviewLoading(previewStoreKey(ts.id, frame.zIndex, bin));
-  }
-  notifyPreviewListeners();
 
-  const frames = ts.frames.filter((frame) => frame.mrcPath.startsWith("/"));
+  let lastProgressAt = 0;
+  let lastDone = -1;
+  const progress = (done: number) => {
+    if (!onProgress) return;
+    const now = performance.now();
+    if (done < total && now - lastProgressAt < 120) return;
+    lastProgressAt = now;
+    if (done !== lastDone) {
+      lastDone = done;
+      onProgress(done, total);
+    }
+  };
+
+  const frames: TiltSeries["frames"][number][] = [];
+  const storageKeys: string[] = [];
+  const memoryHits: boolean[] = [];
+  const missingFromMemory: string[] = [];
+
   for (const frame of ts.frames) {
+    const key = previewStoreKey(ts.id, frame.zIndex, bin);
+    // Ensure the key exists (seeded placeholders are already LOADING_ENTRY).
+    if (!previews.has(key)) previews.set(key, LOADING_ENTRY);
     if (!frame.mrcPath.startsWith("/")) {
-      setPreviewError(
-        previewStoreKey(ts.id, frame.zIndex, bin),
-        "No matching image file for this frame",
-      );
+      setPreviewError(key, "No matching image file for this frame");
+      continue;
+    }
+    const storageKey = cacheKey(ts.id, frame.zIndex, bin);
+    const mem = memoryCache.get(storageKey);
+    const useMemory = !!mem && mem.mrcPath === frame.mrcPath;
+    frames.push(frame);
+    storageKeys.push(storageKey);
+    memoryHits.push(useMemory);
+    // Frames still in memory keep their current <img> (no flicker / reload);
+    // frames missing from memory show the loading placeholder right away.
+    if (!useMemory) {
+      missingFromMemory.push(storageKey);
+      setPreviewLoading(key);
     }
   }
+
   if (frames.length === 0) return { success: 0, failed: 0 };
 
-  // Pre-compute storage keys and read the browser-cache state in ONE
-  // IndexedDB transaction per tilt series (not one per frame).
-  const storageKeys = frames.map((frame) => cacheKey(ts.id, frame.zIndex, bin));
-  const stored = await readStoredBatch(storageKeys);
+  // Only frames not served from memory need an IndexedDB lookup.
+  const stored = await readStoredBatch(missingFromMemory);
 
   const toFetch: { frame: TiltSeries["frames"][number]; storageKey: string }[] = [];
 
@@ -328,32 +357,29 @@ export async function loadTiltSeriesPreviews(
     const storageKey = storageKeys[i];
     const key = previewStoreKey(ts.id, frame.zIndex, bin);
 
-    const mem = memoryCache.get(storageKey);
-    if (mem && mem.mrcPath === frame.mrcPath) {
-      mem.timestamp = Date.now();
+    if (memoryHits[i]) {
+      const mem = touchMemory(storageKey)!;
       setPreviewReady(key, mem.data, mem.pngMtime);
       success++;
       done++;
-      onProgress?.(done, total);
+      progress(done);
       continue;
     }
 
     const entry = stored.get(storageKey);
     if (entry && entry.mrcPath === frame.mrcPath) {
-      await evictIfNeeded(entry.blob.size);
+      evictIfNeeded(entry.blob.size);
       rememberInMemory(storageKey, entry.blob, frame.mrcPath, entry.pngMtime);
       setPreviewReady(key, entry.blob, entry.pngMtime);
       success++;
       done++;
-      onProgress?.(done, total);
+      progress(done);
       continue;
     }
 
     toFetch.push({ frame, storageKey });
   }
 
-  // Fetch missing frames concurrently. Each GET waits only for its own frame
-  // to finish rendering on the backend, so results arrive independently.
   const CONCURRENCY = 12;
   let next = 0;
 
@@ -363,13 +389,8 @@ export async function loadTiltSeriesPreviews(
       const key = previewStoreKey(ts.id, frame.zIndex, bin);
       try {
         const result = await fetchPng(ts.id, frame.zIndex, bin);
-        await evictIfNeeded(result.blob.size);
-        rememberInMemory(
-          storageKey,
-          result.blob,
-          frame.mrcPath,
-          result.pngMtime,
-        );
+        evictIfNeeded(result.blob.size);
+        rememberInMemory(storageKey, result.blob, frame.mrcPath, result.pngMtime);
         pendingWrites.push({
           key: storageKey,
           value: {
@@ -386,13 +407,11 @@ export async function loadTiltSeriesPreviews(
         failed++;
       }
       done++;
-      onProgress?.(done, total);
+      progress(done);
     }
   }
 
-  await Promise.all(
-    Array.from({ length: CONCURRENCY }, () => fetchWorker()),
-  );
+  await Promise.all(Array.from({ length: CONCURRENCY }, () => fetchWorker()));
   await writeStoredBatch(pendingWrites);
   return { success, failed };
 }

@@ -7,7 +7,7 @@ const TEST_MDOC = `${PROJECT_ROOT}/test/mdoc`;
 const TEST_MRC = `${PROJECT_ROOT}/test/mrc`;
 const BACKEND_PORT = 8099;
 const FRONTEND_PORT = 3099;
-const BACKEND_BIN = `${PROJECT_ROOT}/backend/target/release/ts-sv-backend`;
+const BACKEND_BIN = `${PROJECT_ROOT}/backend/target/release/tomocurator`;
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -63,7 +63,7 @@ async function main() {
   console.log("[e2e] Building frontend...");
   const buildCode = await run(["bun", "run", "build"], {
     cwd: `${PROJECT_ROOT}/frontend`,
-    env: { NEXT_PUBLIC_API_BASE: `http://localhost:${BACKEND_PORT}` },
+    env: { VITE_API_BASE: `http://localhost:${BACKEND_PORT}` },
   });
   if (buildCode !== 0) throw new Error("Frontend build failed");
 
@@ -76,7 +76,7 @@ async function main() {
       "http.server",
       String(FRONTEND_PORT),
       "--directory",
-      `${PROJECT_ROOT}/frontend/out`,
+      `${PROJECT_ROOT}/frontend/dist`,
       "--bind",
       "0.0.0.0",
     ],
@@ -102,10 +102,10 @@ async function main() {
     console.log(`[e2e] Page title: ${title}`);
     if (!title.includes("CryoET")) throw new Error("Wrong page title");
 
-    // 7. Click Scan Project
-    console.log("[e2e] Clicking Scan Project...");
-    await page.waitForSelector('button:has-text("Scan Project")', { timeout: 5000 });
-    await page.click('button:has-text("Scan Project")');
+    // 7. Click LoadTomo
+    console.log("[e2e] Clicking LoadTomo...");
+    await page.waitForSelector('button[aria-label="LoadTomo"]', { timeout: 5000 });
+    await page.click('button[aria-label="LoadTomo"]');
 
     // 8. Wait for dialog
     console.log("[e2e] Waiting for scan dialog...");
@@ -138,7 +138,7 @@ async function main() {
 
     await delay(2000); // let thumbnails start loading
 
-    // 12. Count all <img> elements (including SVG placeholders and real previews)
+    // 12. Count all <img> elements (real previews; loading cells render angle text placeholders)
     const images = page.locator("img");
     const imgCount = await images.count();
     console.log(`[e2e] Total <img> elements: ${imgCount}`);
@@ -147,25 +147,19 @@ async function main() {
     //     Position_1_4 has 12 matching .mrc files in test/mrc/,
     //     so at least 12 frames should show real preview images.
     let realImages = 0;
-    let hasSvgPlaceholder = false;
-    for (let attempt = 0; attempt < 15 && (realImages < 12 || !hasSvgPlaceholder); attempt++) {
+    for (let attempt = 0; attempt < 15 && realImages < 12; attempt++) {
       realImages = 0;
-      hasSvgPlaceholder = false;
       for (let i = 0; i < imgCount; i++) {
         const src = await images.nth(i).getAttribute("src");
-        if (src) {
-          if (src.startsWith("blob:")) realImages++;
-          if (src.startsWith("data:image/svg+xml")) hasSvgPlaceholder = true;
-        }
+        if (src && src.startsWith("blob:")) realImages++;
       }
-      if (realImages < 12 || !hasSvgPlaceholder) {
-        console.log(`[e2e] Waiting for previews... (attempt ${attempt + 1}/15: ${realImages} real, SVG placeholders: ${hasSvgPlaceholder})`);
+      if (realImages < 12) {
+        console.log(`[e2e] Waiting for previews... (attempt ${attempt + 1}/15: ${realImages} real)`);
         await delay(2000);
       }
     }
 
     console.log(`[e2e] MRC-derived WebP thumbnails: ${realImages} (expected >= 12)`);
-    console.log(`[e2e] SVG placeholders present for unmatched frames: ${hasSvgPlaceholder}`);
 
     // Assertions
     if (realImages < 12) {

@@ -7,7 +7,9 @@
 //! observe the shared job status instead of triggering a render themselves.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex};
+use std::time::Instant;
 
 use crate::cache::lru::PngCache;
 use crate::image::contrast::autocontrast_minmax;
@@ -103,6 +105,40 @@ fn ensure_workers() {
     LazyLock::force(&WORKERS);
 }
 
+// ── Diagnostics counters (read by the `--debug` stats reporter) ──────────
+
+static COMPLETED_JOBS: AtomicU64 = AtomicU64::new(0);
+static RENDERED_JOBS: AtomicU64 = AtomicU64::new(0);
+static CACHED_JOBS: AtomicU64 = AtomicU64::new(0);
+static FAILED_JOBS: AtomicU64 = AtomicU64::new(0);
+static RENDER_NANOS: AtomicU64 = AtomicU64::new(0);
+static RUNNING_JOBS: AtomicU64 = AtomicU64::new(0);
+
+/// Snapshot of render-pool counters for diagnostics (`--debug`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderStats {
+    pub completed: u64,
+    pub rendered: u64,
+    pub cached: u64,
+    pub failed: u64,
+    pub render_nanos: u64,
+    pub queue_len: usize,
+    pub inflight: u64,
+}
+
+pub fn stats() -> RenderStats {
+    let queue_len = QUEUE.0.lock().map(|state| state.pending.len()).unwrap_or(0);
+    RenderStats {
+        completed: COMPLETED_JOBS.load(Ordering::Relaxed),
+        rendered: RENDERED_JOBS.load(Ordering::Relaxed),
+        cached: CACHED_JOBS.load(Ordering::Relaxed),
+        failed: FAILED_JOBS.load(Ordering::Relaxed),
+        render_nanos: RENDER_NANOS.load(Ordering::Relaxed),
+        queue_len,
+        inflight: RUNNING_JOBS.load(Ordering::Relaxed),
+    }
+}
+
 fn file_mtime(path: &std::path::Path) -> Option<u64> {
     std::fs::metadata(path)
         .ok()
@@ -119,6 +155,33 @@ pub fn reset() {
         state.status.clear();
         condvar.notify_all();
     }
+}
+
+/// Forget every render artifact of one tilt series: queued/waiting job
+/// statuses and the in-memory preview cache. Disk previews are cleaned up by
+/// the caller (needs the png_dir configuration).
+pub fn invalidate_tilt_series(ts_id: &str) {
+    let (lock, condvar) = &*QUEUE;
+    if let Ok(mut state) = lock.lock() {
+        state.pending.retain(|job| job.ts_id != ts_id);
+        state
+            .status
+            .retain(|key, _| !job_key_belongs_to_ts(key, ts_id));
+        condvar.notify_all();
+    }
+    if let Ok(mut cache) = PREVIEW_CACHE.lock() {
+        cache.remove_ts(ts_id);
+    }
+}
+
+/// Whether a `job_key` (`{ts_id}_{frame_id}_bin{bin}_{ext}`) belongs to
+/// `ts_id`. Avoids matching another series whose id merely shares a prefix
+/// (e.g. `Position_1_1` vs `Position_1_1_2`).
+fn job_key_belongs_to_ts(key: &str, ts_id: &str) -> bool {
+    key.strip_prefix(ts_id)
+        .and_then(|rest| rest.strip_prefix('_'))
+        .and_then(|rest| rest.split('_').next())
+        .is_some_and(|frame| !frame.is_empty() && frame.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Add a job to the queue unless the same key is already queued, running, or
@@ -197,10 +260,8 @@ pub fn wait_all(jobs: Vec<RenderJob>) -> HashMap<String, JobResult> {
     ensure_workers();
     let (lock, condvar) = &*QUEUE;
 
-    let pending: HashMap<String, RenderJob> = jobs
-        .into_iter()
-        .map(|job| (job.key(), job))
-        .collect();
+    let pending: HashMap<String, RenderJob> =
+        jobs.into_iter().map(|job| (job.key(), job)).collect();
     let mut results: HashMap<String, JobResult> = HashMap::new();
 
     let mut state = match lock.lock() {
@@ -242,7 +303,9 @@ pub fn wait_all(jobs: Vec<RenderJob>) -> HashMap<String, JobResult> {
             Err(e) => {
                 let message = format!("preview queue lock poisoned: {e}");
                 for key in pending.keys() {
-                    results.entry(key.clone()).or_insert_with(|| Err(message.clone()));
+                    results
+                        .entry(key.clone())
+                        .or_insert_with(|| Err(message.clone()));
                 }
                 return results;
             }
@@ -272,8 +335,43 @@ fn worker_loop() {
         };
 
         let key = job.key();
+        let started = Instant::now();
+        RUNNING_JOBS.fetch_add(1, Ordering::Relaxed);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_job(&job)))
             .unwrap_or_else(|_| Err(format!("preview render panicked for {key}")));
+        RUNNING_JOBS.fetch_sub(1, Ordering::Relaxed);
+        let elapsed = started.elapsed();
+        RENDER_NANOS.fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+        COMPLETED_JOBS.fetch_add(1, Ordering::Relaxed);
+        match &result {
+            Ok(outcome) if outcome.cached => {
+                CACHED_JOBS.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(_) => {
+                RENDERED_JOBS.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(e) => {
+                FAILED_JOBS.fetch_add(1, Ordering::Relaxed);
+                tracing::debug!(
+                    target: "render",
+                    "job failed after {:.1}ms: {key}: {e}",
+                    elapsed.as_secs_f64() * 1000.0
+                );
+            }
+        }
+        if crate::diag::debug_enabled() {
+            let outcome = match &result {
+                Ok(o) if o.cached => "cached",
+                Ok(_) => "rendered",
+                Err(_) => "failed",
+            };
+            tracing::debug!(
+                target: "render",
+                "job {outcome} in {:.1}ms: {key} ({})",
+                elapsed.as_secs_f64() * 1000.0,
+                job.mrc_path
+            );
+        }
 
         if let Ok(mut state) = lock.lock() {
             state.status.insert(key, JobStatus::Done(result));
@@ -312,8 +410,12 @@ pub fn render_job(job: &RenderJob) -> JobResult {
         }
     }
 
+    let debug = crate::diag::debug_enabled();
+    let t_start = Instant::now();
+
     // Read the single slice (one MRC slice per frame).
     let img_f32 = read_image(&job.mrc_path)?;
+    let t_read = t_start.elapsed();
 
     // Bin if needed.
     let binned = if job.bin > 1 {
@@ -321,12 +423,15 @@ pub fn render_job(job: &RenderJob) -> JobResult {
     } else {
         img_f32
     };
+    let t_bin = t_start.elapsed();
 
     // Apply autocontrast.
     let contrasted = autocontrast_minmax(&binned, 0.1, 99.9, 0.75, false);
+    let t_contrast = t_start.elapsed();
 
     // Encode once; reuse bytes for disk and memory caches.
     let data = encode_image(&contrasted, job.format)?;
+    let t_encode = t_start.elapsed();
 
     let disk_mtime = job.png_dir.as_deref().and_then(|dir| {
         let disk_path = cache_disk_path(dir, &job.ts_id, job.frame_id, job.bin, job.format);
@@ -336,6 +441,22 @@ pub fn render_job(job: &RenderJob) -> JobResult {
             None
         }
     });
+
+    if debug {
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        tracing::debug!(
+            target: "render",
+            "phases: read={:.1}ms bin={:.1}ms contrast={:.1}ms encode={:.1}ms write={:.1}ms out={}KiB ({}x{})",
+            ms(t_read),
+            ms(t_bin.saturating_sub(t_read)),
+            ms(t_contrast.saturating_sub(t_bin)),
+            ms(t_encode.saturating_sub(t_contrast)),
+            ms(t_start.elapsed().saturating_sub(t_encode)),
+            data.len() / 1024,
+            contrasted.dim().1,
+            contrasted.dim().0,
+        );
+    }
 
     {
         let mut cache = PREVIEW_CACHE
@@ -399,8 +520,3 @@ mod tests {
         state.pending.retain(|job| job.key() != key);
     }
 }
-
-
-
-
-

@@ -36,11 +36,7 @@ impl ImageFormat {
 
 fn row_major_u8(img: &Array2<u8>) -> (Vec<u8>, u32, u32) {
     let (h, w) = img.dim();
-    let data: Vec<u8> = img
-        .as_standard_layout()
-        .iter()
-        .copied()
-        .collect();
+    let data: Vec<u8> = img.as_standard_layout().iter().copied().collect();
     (data, w as u32, h as u32)
 }
 
@@ -118,8 +114,7 @@ pub fn save_encoded(data: &[u8], path: &Path) -> Result<(), String> {
         NEXT_TMP.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::write(&tmp, data).map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path)
-        .map_err(|e| format!("failed to rename {}: {e}", tmp.display()))
+    std::fs::rename(&tmp, path).map_err(|e| format!("failed to rename {}: {e}", tmp.display()))
 }
 
 #[cfg(test)]
@@ -140,7 +135,10 @@ mod tests {
         assert_eq!(decoded.dimensions(), (4, 4));
         assert_eq!(
             decoded.into_raw(),
-            img.as_standard_layout().iter().copied().collect::<Vec<u8>>()
+            img.as_standard_layout()
+                .iter()
+                .copied()
+                .collect::<Vec<u8>>()
         );
 
         let png = encode_png(&img).expect("encode png");

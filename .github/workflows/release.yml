@@ -35,34 +35,32 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Build Rust backend (fully static musl)
-        working-directory: ./backend
-        run: |
-          cargo build --release --target "${{ env.MUSL_TARGET }}"
-          file target/${{ env.MUSL_TARGET }}/release/ts-sv-backend
-
       - name: Build static frontend
         working-directory: ./frontend
         run: |
           bun install --frozen-lockfile
           bun run build
 
+      - name: Embed frontend into backend crate
+        run: |
+          rm -rf backend/frontend-dist
+          mkdir -p backend/frontend-dist
+          cp -r frontend/dist/* backend/frontend-dist/
+
+      - name: Build Rust backend (fully static musl, frontend embedded)
+        working-directory: ./backend
+        run: |
+          cargo build --release --target "${{ env.MUSL_TARGET }}"
+          file target/${{ env.MUSL_TARGET }}/release/tomocurator
+
       - name: Package release tarball
         run: |
           RELEASE_DIR="/tmp/TomoCurator-release"
           rm -rf "$RELEASE_DIR"
-          mkdir -p "$RELEASE_DIR/backend"
-          mkdir -p "$RELEASE_DIR/frontend"
+          mkdir -p "$RELEASE_DIR"
 
-          # Copy backend binary
-          cp "backend/target/${{ env.MUSL_TARGET }}/release/ts-sv-backend" "$RELEASE_DIR/backend/"
-
-          # Copy frontend static export
-          cp -r frontend/out/* "$RELEASE_DIR/frontend/"
-
-          # Copy run.sh launcher
-          cp scripts/run.sh "$RELEASE_DIR/run.sh"
-          chmod +x "$RELEASE_DIR/run.sh"
+          # Single executable: the frontend is embedded in the binary.
+          cp "backend/target/${{ env.MUSL_TARGET }}/release/tomocurator" "$RELEASE_DIR/tomocurator"
 
           # Determine release name
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
@@ -79,7 +77,7 @@ jobs:
 
           echo "RELEASE_NAME=${RELEASE_NAME}" >> "$GITHUB_ENV"
           echo "TARBALL=${RELEASE_NAME}.tar.gz" >> "$GITHUB_ENV"
-          echo "Binary size: $(du -h "$RELEASE_DIR/backend/ts-sv-backend" | cut -f1)"
+          echo "Binary size: $(du -h "$RELEASE_DIR/tomocurator" | cut -f1)"
           echo "Tarball size: $(du -h "${RELEASE_NAME}.tar.gz" | cut -f1)"
 
       - name: Upload tarball as artifact
@@ -99,21 +97,14 @@ jobs:
             ## CryoET Tilt Series Curator ${{ github.ref_name }}
 
             ### 📦 Download
-            - `${{ env.TARBALL }}` — fully self-contained release tarball
+            - `${{ env.TARBALL }}` — self-contained release tarball (single static executable `tomocurator` with the web UI embedded)
 
             ### 🔧 Usage
             ```bash
             tar xzf ${{ env.TARBALL }}
             cd TomoCurator-release
-            ./run.sh
+            ./tomocurator
             ```
             Then open `http://<server-ip>:8088` in your browser.
-
-            ---
-
-            ### What's new in v1.2.2
-
-            #### 🔄 Refresh Cache button
-            - New **Refresh Cache** button in the toolbar: clears the browser preview cache (in-memory store + IndexedDB `TsSvCache`) and re-fetches every preview from the backend via concurrent per-frame GETs
 
           files: ${{ env.TARBALL }}

@@ -45,7 +45,10 @@ async fn list_directory(
         .map_err(|e| (StatusCode::FORBIDDEN, format!("permission denied: {e}")))?;
 
     while let Some(entry) = read_dir.next().transpose().map_err(|e| {
-        (StatusCode::INTERNAL_SERVER_ERROR, format!("read error: {e}"))
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("read error: {e}"),
+        )
     })? {
         let name = entry.file_name().to_string_lossy().to_string();
         let file_type = if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {

@@ -38,8 +38,7 @@ pub fn autocontrast_minmax(
     };
 
     let mut scratch = data.to_vec();
-    let (min_val, max_val) =
-        percentiles_unstable(&mut scratch, lower_percentile, upper_percentile);
+    let (min_val, max_val) = percentiles_unstable(&mut scratch, lower_percentile, upper_percentile);
     if (max_val - min_val).abs() < f32::EPSILON {
         return Array2::zeros((h, w));
     }
@@ -75,8 +74,7 @@ pub fn autocontrast_minmax(
 
             for chunk in in_row[..simd_len].chunks_exact(SIMD_LANES) {
                 let values = f32x8::from_array([
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
-                    chunk[7],
+                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
                 ]);
                 let normalized = ((values - offset_v) * inv_range_v).clamp(zero_v, one_v);
                 let corrected = if apply_gamma {
@@ -116,12 +114,7 @@ fn corner_median(data: &[f32], h: usize, w: usize) -> f32 {
     let w_start = w.saturating_sub(cols);
 
     let mut corners = Vec::with_capacity(4 * rows * cols);
-    for &(y0, x0) in &[
-        (0, 0),
-        (h_start, 0),
-        (0, w_start),
-        (h_start, w_start),
-    ] {
+    for &(y0, x0) in &[(0, 0), (h_start, 0), (0, w_start), (h_start, w_start)] {
         for y in y0..y0 + rows {
             let row_start = y * w;
             corners.extend_from_slice(&data[row_start + x0..row_start + x0 + cols]);
