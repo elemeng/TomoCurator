@@ -1,5 +1,6 @@
 #!/bin/bash
-# Test the release binary: cargo build --release → copy to a clean dir → run
+# Test the release binary: cargo build --release --target x86_64-unknown-linux-musl
+# → copy to a clean dir → run
 # Usage: ./test.sh [start_port]
 #   Default port range is 8088-9000 (auto-detected)
 
@@ -51,11 +52,12 @@ fi
 # Ensure we're on the right branch and clean
 info "Using project at: $PROJECT_ROOT"
 
-# Step 1: Build the release binary
-info "Step 1: Building release binary (cargo build --release)..."
+# Step 1: Build the release binary (static musl, same as build.sh/release CI)
+info "Step 1: Building release binary (cargo build --release --target x86_64-unknown-linux-musl)..."
 cd "$PROJECT_ROOT/backend"
-cargo build --release 2>&1 | tail -3 | sed 's/^/  /'
-BINARY="$PROJECT_ROOT/backend/target/release/tomocurator"
+TARGET="x86_64-unknown-linux-musl"
+cargo build --release --target "$TARGET" 2>&1 | tail -3 | sed 's/^/  /'
+BINARY="$PROJECT_ROOT/backend/target/$TARGET/release/tomocurator"
 if [ ! -x "$BINARY" ]; then
     error "Binary not found at $BINARY"
     exit 1

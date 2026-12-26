@@ -122,9 +122,11 @@ Press `Ctrl+C` in the terminal where `tomocurator` is running.
 - **Image Matching** — Each mdoc SubFramePath filename stem (extension stripped) resolves directly to `<image_dir>/<stem>.mrc` (`.eer`/`.tif` in the mdoc map to `.mrc` on disk). No directory scan.
 - **Single-Slice MRC** — Only single-slice MRC files (`nz = 1`) are accepted; multi-slice volumes are rejected with a clear error message
 - **Modern lightweight UI** — Vite + Svelte 5 (runes) + Tailwind 4 + daisyUI 5; fine-grained reactivity (`SvelteMap` per frame/preview key) so a frame toggle touches only its checkbox and card counter; light/dark theme switch via `data-theme`
-- **High Performance** — Lossless WebP previews (PNG still available), LRU preview caching (2GB), background render pool, parallel SIMD image pipeline, O(1) exact-stem image matching, HTTP compression (gzip/brotli), immutable static asset caching
+- **High Performance** — Lossless WebP previews (PNG still available), LRU preview caching (2GB), background render pool, parallel SIMD image pipeline, O(1) exact-stem image matching, HTTP gzip compression, immutable static asset caching, ~2.6 MB static-musl release binary
 - **MRC Support** — Reads MRC mode 0/1/2/6/12 (Int8, Int16, Float32, Uint16, Float16) and TIFF files
 - **Original Snapshot** — During scan, each mdoc is copied to `<name>.mdoc.bak` once (an existing `.mdoc.bak` is never overwritten). Parsed mdoc documents are kept in backend memory (`HashMap`); saves rebuild the file from the in-memory copy and overwrite the working mdoc directly (no temp file / rename)
+- **Save / Delete Semantics** — A tilt series with every frame deselected is backed up (`.mdoc.bak`) and removed from disk and from in-memory state, not left as a header-only mdoc; header-only leftovers from older versions are cleaned up on the next scan when their `.mdoc.bak` exists. Removing a tilt series also purges its preview cache/artifacts
+- **Fast Streaming UI** — Scan streams NDJSON; cards expand and load previews as they arrive; per-frame selection and per-key preview stores keep frame toggles to ~1 DOM mutation; layout keeps scroll height stable (no `content-visibility` reflow)
 - **Self-contained** — No Rust, Bun, Node.js, or Python required at runtime
 
 ---
@@ -136,8 +138,8 @@ Press `Ctrl+C` in the terminal where `tomocurator` is running.
 | POST | `/api/mdoc/scan` | Scan directory for mdoc files (streams NDJSON per tilt series; shows cards as soon as parsed) |
 | GET | `/api/mdoc/list` | List all tilt series |
 | GET | `/api/mdoc/{ts_id}` | Get specific tilt series |
-| POST | `/api/mdoc/save-all` | Save frame selections for multiple mdocs |
-| POST | `/api/mdoc/delete-all` | Delete mdoc files (keeps `.mdoc.bak` original snapshot) |
+| POST | `/api/mdoc/save-all` | Save frame selections for multiple mdocs; returns `saved`, `deleted`, `failed`. All-deselected mdocs are backed up and deleted |
+| POST | `/api/mdoc/delete-all` | Delete mdoc files (keeps `.mdoc.bak` original snapshot) and drop their state/previews |
 | POST | `/api/preview/{ts_id}/warm?bin=8&format=webp` | Optional: wait for the render pool to finish all previews of a tilt series (the UI uses per-frame GETs) |
 | GET | `/api/preview/{ts_id}/{frame_id}?bin=8&format=webp` | Get preview of a frame. `format=webp` (default) or `format=png` |
 | GET | `/api/files/user-home` | User home directory |
@@ -159,6 +161,9 @@ Press `Ctrl+C` in the terminal where `tomocurator` is running.
 
 The backend crate embeds the built frontend (`backend/frontend-dist/`, a
 committed copy of `frontend/dist`), so it is a single self-contained binary.
+No extra system packages (no `musl-gcc`/`musl-tools`) are needed: the stable
+Rust toolchain's bundled `rust-lld` plus its self-contained musl crt/libc
+link the static binary (see `backend/.cargo/config.toml` + `backend/musl-linker.sh`).
 
 ```bash
 ./build.sh          # fully static musl binary — runs on any Linux distro (default)
@@ -167,10 +172,18 @@ committed copy of `frontend/dist`), so it is a single self-contained binary.
 
 The binary is `backend/target/x86_64-unknown-linux-musl/release/tomocurator`
 (or `backend/target/release/tomocurator` with `--host`); copy it anywhere and
-run it. Note: a host-target build links against the build machine's glibc and
-fails on older systems (`GLIBC_2.xx not found`) — always use the default musl
-build for distribution. CI (`.github/workflows/release.yml`) does the same steps and
+run it (the current static musl binary is ~2.6 MB, stripped). Note: a
+host-target build links against the build machine's glibc and fails on older
+systems (`GLIBC_2.xx not found`) — always use the default musl build for
+distribution. CI (`.github/workflows/release.yml`) does the same steps and
 packages the musl binary as the release tarball.
+
+Release profile (`backend/Cargo.toml`): `opt-level = "z"`, `lto = "fat"`,
+`codegen-units = 1`, `strip = true`; panic stays `unwind` because render
+workers isolate per-frame failures with `catch_unwind`. Linking uses stable
+Rust's bundled `rust-lld` via `backend/.cargo/config.toml` +
+`backend/musl-linker.sh` (`--icf=safe`, `--build-id=none`, `-z nognustack`,
+`relocation-model=static`). No UPX or nightly features are used.
 
 ### Publishing to crates.io
 
@@ -206,6 +219,7 @@ Open http://localhost:5173 (Vite dev server with hot reload).
 
 ```bash
 ./tomocurator --debug        # or -d / TOMOCURATOR_DEBUG=1
+RUST_LOG=tomocurator=debug ./tomocurator
 ```
 
 Adds DEBUG-level output (off by default):
@@ -221,9 +235,12 @@ Adds DEBUG-level output (off by default):
 | `PORT` | `8088` | Backend listen port |
 | `PORT_MAX_TRIES` | `10` | Number of ports to try if busy |
 | `FRONTEND_DIR` | (embedded) | Serve static files from this directory instead of embedded UI |
-| `CORS_ORIGIN` | (any) | Restrict CORS to a specific origin (e.g. `http://localhost:3000`) |
+| `CORS_ORIGIN` | (any) | Restrict CORS to a specific origin (e.g. `http://localhost:5173`) |
 | `VITE_API_TARGET` | `http://localhost:8088` | Vite dev proxy target for `/api` |
 | `PREVIEW_WORKERS` | `nproc` (min 2) | Number of background preview render workers |
+| `RUST_LOG` | `info` | Log filter using `target=level` syntax (e.g. `debug`, `tomocurator=debug`) |
+| `TOMOCURATOR_DEBUG` | (unset) | `1`/`true` enables the same diagnostics as `--debug` |
+| `PORT_FILE` | (unset) | Write the chosen port number to this file |
 
 ### Project structure
 
@@ -238,7 +255,12 @@ TomoCurator/
 │   │   ├── cache/     # LRU memory cache
 │   │   ├── matcher/   # SubFramePath stem → <image_dir>/<stem>.mrc resolution
 │   │   ├── state/     # In-memory project state
+│   │   ├── frontend.rs  # Embedded frontend resolution/serving
+│   │   ├── diag.rs    # `--debug` timing + perf diagnostics
 │   │   └── models/    # Shared types
+│   ├── .cargo/config.toml  # musl target linker flags (rust-lld, icf=safe, static)
+│   ├── musl-linker.sh # Resolves rust-lld from the active Rust toolchain
+│   ├── frontend-dist/ # Committed copy of frontend/dist (embedded at compile time)
 │   └── Cargo.toml
 ├── e2e/               # End-to-end test (Playwright)
 ├── test/              # Test data (mdoc, mrc)
@@ -261,10 +283,13 @@ Operates entirely in **f32** precision. Source data is read in its native mode a
 ### Testing
 
 ```bash
-cd backend && cargo test              # Backend unit tests (matcher, reader, Lanczos-3, SIMD, encoders)
-bun install && bunx playwright install chromium   # one-time browser install for E2E
-bun run e2e/scan-and-view.ts          # E2E test (Playwright)
-./test.sh                             # Release binary smoke test
+cd backend && cargo test                              # Backend unit tests
+cd backend && cargo clippy --all-targets -- -D warnings  # Lint
+cd backend && cargo fmt --check                       # Format check
+cd frontend && bun run check                          # svelte-check
+bun install && bunx playwright install chromium       # one-time browser install for E2E
+bun run e2e/scan-and-view.ts                          # E2E test (Playwright)
+./test.sh                                             # Release binary smoke test
 ```
 
 ---

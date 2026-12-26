@@ -7,6 +7,7 @@ Vite + Svelte 5 (runes) + Tailwind CSS 4 + daisyUI 5 frontend for TomoCurator.
 ```bash
 bun install
 bun run dev      # Vite dev server on :5173, proxies /api -> http://localhost:8088
+                 # (override target with VITE_API_TARGET)
 bun run build    # static bundle -> dist/
 bun run check    # svelte-check (TypeScript)
 ```
@@ -38,3 +39,4 @@ src/
 
 - Only single-slice MRC previews are served by the backend; the UI fetches WebP previews per frame (`/api/preview/{ts}/{z}?bin=..&format=webp`) and caches them in memory + IndexedDB.
 - `bun run build` outputs `dist/`; `../build.sh` copies it to `../backend/frontend-dist/` before compiling the Rust binary.
+- Performance rules: no Motion/Radix/icon-library runtime; icons are inlined SVG paths; frame selection and preview state live in module-level `SvelteMap` stores (`selection.svelte.ts`, `cache.ts`) so a toggle updates only the affected checkbox/card count; do not add `content-visibility: auto` to the frame grid (it caused layout drift during scroll).

@@ -50,7 +50,8 @@
 |--------|---------|
 | Dev server | `cd backend && cargo run` |
 | Debug diagnostics | `cd backend && cargo run -- --debug` (or `--debug` / `-d` / `TOMOCURATOR_DEBUG=1` on the binary) |
-| Build release | `cd backend && cargo build --release` |
+| Build release (musl, default) | `cd backend && cargo build --release --target x86_64-unknown-linux-musl` |
+| Build release (host glibc) | `cd backend && cargo build --release` |
 | Unit tests | `cd backend && cargo test` |
 | Lint | `cd backend && cargo clippy --all-targets -- -D warnings` |
 | Format check | `cd backend && cargo fmt --check` |
@@ -64,9 +65,16 @@
 - `src/mdoc/` — SerialEM mdoc parser and writer (in-memory parsed docs, direct overwrite; original preserved as `.mdoc.bak` at scan)
 - `src/state/project_state.rs` — in-memory scan state (parsed TiltSeries + parsed mdoc documents, write lock)
 - `src/diag.rs` — `--debug` diagnostics: per-job render phase timing, per-request timing middleware, 1s perf stats (fps, CPU cores, RSS, HTTP req/s)
+- `src/frontend.rs` — embedded frontend resolution (`frontend-dist/`), hashed `assets/*` immutable cache
+- `.cargo/config.toml` + `musl-linker.sh` — stable-only musl linking with the toolchain's `rust-lld` (`--icf=safe`, `--build-id=none`, `-z nognustack`, `relocation-model=static`)
+- `[profile.release]` in `Cargo.toml` — `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `strip = true`; panic stays `unwind` (render workers use `catch_unwind`)
 
 ## Important rules
 
 - MRC files must be **single-slice** (`nz == 1`); `read_image` rejects multi-slice volumes with a clear error.
 - Preview queries take `?bin=1|2|4|8&format=webp|png` (default `webp`, lossless).
+- Saves rebuild from the in-memory mdoc doc (kept in sync after each write); a tilt series with every frame deselected is backed up (`.mdoc.bak`) and deleted from disk + state. Scan cleans up header-only leftovers only when `.mdoc.bak` exists.
+- Do not enable `panic = "abort"` or strip `.eh_frame` — `render.rs` catch_unwind relies on unwinding tables.
+- Do not use `--icf=all`; `--icf=safe` only. No UPX, no nightly features.
+- Logging: `RUST_LOG` uses `target=level` syntax parsed by `filter::Targets` (no `EnvFilter`/regex dependency).
 - Mdoc scans use `std::fs::read_dir` (flat, `.mdoc` only); image lookup builds `image_dir/<SubFramePath stem>.mrc` directly (no image directory scan, no prefix/suffix cuts).

@@ -1,6 +1,6 @@
 [package]
 name = "tomocurator"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "CryoET Tilt Series Curator — Axum backend and embedded web UI for inspecting and curating cryo-ET tilt series"
 license = "MIT"

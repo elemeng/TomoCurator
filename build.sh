@@ -56,7 +56,7 @@ if [ -n "$TARGET" ] && command -v ldd &>/dev/null; then
     if ! printf '%s\n' "$ldd_out" | grep -q "statically linked\|not a dynamic executable"; then
         echo "[build] WARNING: $BIN is not fully static:" >&2
         printf '%s\n' "$ldd_out" >&2
-        echo "[build] install musl-gcc (e.g. 'sudo apt install musl-tools' / 'sudo dnf install musl-gcc') and rebuild." >&2
+        echo "[build] check backend/.cargo/config.toml + backend/musl-linker.sh (stable rust-lld linker)." >&2
         exit 1
     fi
 fi
