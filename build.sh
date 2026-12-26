@@ -50,9 +50,12 @@ fi
 
 # 4. Ensure the result really is statically linked (portable across distros)
 if [ -n "$TARGET" ] && command -v ldd &>/dev/null; then
-    if ! ldd "$BIN" 2>&1 | grep -q "statically linked\|not a dynamic executable"; then
+    # `ldd` exits 1 on non-PIE static executables ("not a dynamic executable"),
+    # so capture its output without letting the exit status abort the check.
+    ldd_out="$(ldd "$BIN" 2>&1 || true)"
+    if ! printf '%s\n' "$ldd_out" | grep -q "statically linked\|not a dynamic executable"; then
         echo "[build] WARNING: $BIN is not fully static:" >&2
-        ldd "$BIN" >&2 || true
+        printf '%s\n' "$ldd_out" >&2
         echo "[build] install musl-gcc (e.g. 'sudo apt install musl-tools' / 'sudo dnf install musl-gcc') and rebuild." >&2
         exit 1
     fi

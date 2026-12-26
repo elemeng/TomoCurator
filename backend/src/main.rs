@@ -3,7 +3,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 mod cache;
 mod diag;
@@ -34,10 +36,18 @@ async fn main() {
     } else {
         "info"
     };
+    // `RUST_LOG` overrides the built-in filter using the same `target=level`
+    // syntax. Parsed with `filter::Targets` (no regex-based EnvFilter).
+    let filter: Targets = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| default_filter.parse().expect("built-in log filter parses"));
+    // The fmt layer's own default cap is INFO; lift it so the Targets layer
+    // above decides (DEBUG for tomocurator/perf/http/render when --debug).
     tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter)),
-        )
+        .with_max_level(LevelFilter::TRACE)
+        .finish()
+        .with(filter)
         .init();
 
     if debug_flag {
